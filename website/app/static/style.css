@@ -321,3 +321,18 @@ body {
 .import-error h2 { color: var(--negative); }
 .import-ok { border-color: var(--positive); }
 .import-warning { color: #b45309; background: rgba(180, 83, 9, .1); border-radius: 8px; padding: 8px 12px; }
+
+/* ----- Sync page ----- */
+.sync-actions { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; margin: 14px 0 6px; }
+.sync-btn {
+  background: var(--accent); color: #fff; border: none; border-radius: 8px; padding: 10px 22px;
+  font-size: 15px; font-weight: 600; cursor: pointer; text-decoration: none; display: inline-block;
+}
+.sync-btn:disabled { opacity: .55; cursor: default; }
+.sync-msg { font-size: 14px; color: var(--muted); }
+.sync-msg.ok { color: var(--positive); } .sync-msg.bad { color: var(--negative); } .sync-msg.warn { color: #b45309; }
+.sync-pill { display: inline-block; font-size: 12px; font-weight: 600; padding: 2px 10px; border-radius: 999px; background: var(--border); color: var(--text); }
+.sync-pill.ok { background: rgba(22, 163, 74, .15); color: var(--positive); }
+.sync-pill.bad { background: rgba(220, 38, 38, .15); color: var(--negative); }
+.sync-pill.active { background: rgba(37, 99, 235, .15); color: var(--accent); }
+.sync-pill.warn { background: rgba(180, 83, 9, .15); color: #b45309; }

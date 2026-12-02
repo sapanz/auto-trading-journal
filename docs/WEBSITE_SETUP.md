@@ -198,6 +198,48 @@ node --test website/tests/dashboard_logic.test.mjs
 cd website && pip install -r requirements-dev.txt && pytest
 ```
 
+## 3e. Sync now (button) and the automatic weekday trigger
+
+The daily trade fetch runs as a GitHub Actions workflow (`fetch-trades.yml`),
+which keeps your Zerodha login in GitHub's secrets. Two ways to start it without
+opening GitHub, both off the **Sync** page (sidebar):
+
+- **Sync now** button: starts the workflow, then shows when it starts, whether it
+  finished, and how many trades it fetched and imported. One start per minute.
+- **Automatic trigger**: Vercel Cron calls `/api/cron/sync` each weekday at
+  10:10 UTC (15:40 IST, just after the close; see `vercel.json`), which starts the
+  workflow immediately. A started run begins within seconds, unlike GitHub's own
+  `schedule` trigger, which is best-effort and has been hours late (the GitHub
+  schedule stays as a backup; importing twice is harmless). Vercel's free plan
+  runs a daily cron somewhere inside the scheduled hour rather than on the
+  minute.
+
+The website never talks to Zerodha. It only holds a token that can start that one
+workflow. To turn it on:
+
+1. GitHub: **Settings -> Developer settings -> Personal access tokens ->
+   Fine-grained tokens -> Generate new token.** Repository access: *Only select
+   repositories* -> this repo. Permissions -> Repository -> **Actions: Read and
+   write**. Set an expiry (they last at most a year; put a reminder to renew it)
+   and copy the token.
+2. Vercel: project -> **Settings -> Environment Variables**, add
+   `GITHUB_DISPATCH_TOKEN` (the token) and `CRON_SECRET` (any long random string,
+   e.g. `python3 -c "import secrets; print(secrets.token_urlsafe(32))"`), then
+   redeploy.
+3. Open **Sync**: the button and the recent-runs list appear. In Vercel, the
+   **Cron Jobs** tab shows each automatic call and its result.
+
+Until the token is added, the Sync page links to GitHub's own *Run workflow* page.
+With `CRON_SECRET` unset the automatic trigger is switched off entirely (the
+endpoint refuses, it isn't left open). If Vercel Deployment Protection is on and
+the Cron Jobs tab shows 401s, see Vercel's documentation on cron jobs with
+deployment protection. Optional overrides (`JOURNAL_GITHUB_REPO`,
+`JOURNAL_SYNC_WORKFLOW`, `JOURNAL_SYNC_REF`, `JOURNAL_SYNC_COOLDOWN_SECONDS`) are
+listed in `website/.env.example`.
+
+A manual run only fetches the **current** trading day (Kite's limit). For a day
+that was missed, use the **Import** page with that day's Tradebook CSV (3b).
+
 ## 4. Deploying
 
 ### Free, no-card option: Vercel (compute) + Neon (Postgres)

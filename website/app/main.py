@@ -11,7 +11,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import analytics, benchmark, dashboard_data, models, schemas, sectors, settings, tax_report, tradebook_import
+from . import analytics, benchmark, dashboard_data, github_sync, models, schemas, sectors, settings, tax_report, tradebook_import
 from .database import Base, engine, get_db, run_migrations
 from .fy import fy_bounds, fy_label_for_date, fy_options
 from .insights import generate_weekly_insight
@@ -38,6 +38,8 @@ _PUBLIC_API_ROUTES = {
     ("DELETE", "/api/trades"),
     ("POST", "/api/positions/recompute"),
     ("GET", "/api/ping"),
+    # Vercel Cron's weekday call: no PIN session, but it must present CRON_SECRET (checked in the route).
+    ("GET", "/api/cron/sync"),
 }
 
 
@@ -366,6 +368,75 @@ def refresh_sectors(db: Session = Depends(get_db)):
     ]
     sectors.refresh_symbols(db, symbols)
     return RedirectResponse(url="/positions?state=open", status_code=303)
+
+
+@app.get("/sync")
+def sync_page(request: Request):
+    return templates.TemplateResponse(
+        request, "sync.html",
+        {"configured": github_sync.is_configured(), "actions_url": github_sync.actions_url(), "asset_v": ASSET_V},
+    )
+
+
+def _sync_error(message: str, status: int, **extra) -> JSONResponse:
+    return JSONResponse({"ok": False, "error": message, **extra}, status_code=status)
+
+
+@app.get("/api/sync/status")
+def api_sync_status(db: Session = Depends(get_db)):
+    """The workflow's recent runs for the Sync page. A GitHub problem comes back
+    as {"error": ...} with a 200, so the page can show it instead of breaking."""
+    body = {"configured": github_sync.is_configured(), "actionsUrl": github_sync.actions_url(), "runs": [], "cooldown": 0}
+    if not body["configured"]:
+        return body
+    body["cooldown"] = github_sync.seconds_until_allowed(db)
+    try:
+        runs = github_sync.recent_runs()
+    except github_sync.SyncError as exc:
+        body["error"] = str(exc)
+        return body
+    for run in runs:                       # what the newest finished run actually fetched (one log read, not one per run)
+        if run["status"] == "completed" and run["conclusion"] == "success":
+            run["result"] = github_sync.run_result(run["id"])
+            break
+    body["runs"] = runs
+    return body
+
+
+@app.post("/api/sync/run")
+def api_sync_run(db: Session = Depends(get_db)):
+    """The Sync page's button: ask GitHub to start the fetch workflow now."""
+    try:
+        github_sync.start(db)
+    except github_sync.NotConfigured as exc:
+        return _sync_error(str(exc), 400)
+    except github_sync.CoolingDown as exc:
+        return _sync_error(str(exc), 429, retryAfter=exc.seconds)
+    except github_sync.SyncError as exc:
+        return _sync_error(str(exc), 502)
+    return {"ok": True}
+
+
+@app.get("/api/cron/sync")
+def api_cron_sync(request: Request, db: Session = Depends(get_db)):
+    """Called by Vercel Cron each weekday after the close (see vercel.json).
+    Vercel sends `Authorization: Bearer $CRON_SECRET`; with no CRON_SECRET set
+    this is switched off entirely rather than left open."""
+    secret = os.environ.get("CRON_SECRET", "").strip()
+    if not secret:
+        return _sync_error("CRON_SECRET is not configured", 503)
+    supplied = request.headers.get("authorization", "")
+    if not hmac.compare_digest(supplied.encode(), f"Bearer {secret}".encode()):
+        return _sync_error("unauthorized", 401)
+    try:
+        github_sync.start(db)
+    except github_sync.CoolingDown:
+        return {"ok": True, "skipped": "a sync was started moments ago"}
+    except github_sync.NotConfigured as exc:
+        return _sync_error(str(exc), 503)
+    except github_sync.SyncError as exc:
+        return _sync_error(str(exc), 502)
+    return {"ok": True}
 
 
 @app.get("/import")

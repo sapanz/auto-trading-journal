@@ -93,6 +93,9 @@ runs (importing twice is harmless). If a day does get missed, backfill it from
 Console's Tradebook CSV - upload it on the website's **Import** page (see
 `docs/WEBSITE_SETUP.md`, section 3b).
 
+To start a sync without opening GitHub, use the website's **Sync** page (button
+plus an automatic weekday trigger from Vercel): `docs/WEBSITE_SETUP.md`, section 3e.
+
 ## 5. Test it
 
 1. Trigger the workflow manually once (**Actions → Fetch Zerodha Trades →
