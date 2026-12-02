@@ -78,8 +78,16 @@ workflow manually to test end to end.
 
 `kite.trades()` (what the daily cron uses) only returns the **current
 trading day's** trades — there's no Kite Connect API for pulling past
-trades. To backfill history, use `fetcher/import_tradebook.py` against a
-Tradebook CSV export instead:
+trades. To backfill history (or a day the sync missed), use a Tradebook CSV
+export instead.
+
+**Easiest: the Import page (`/import`).** Download the CSV from Console as in
+step 1 below, then open **Import** in the sidebar and upload it. It sits behind
+the same PIN as every page, needs no API key or command line, and re-uploading
+the same file is safe (trades already present are skipped). It applies the same
+rules as the script below.
+
+**Or from a command line**, with `fetcher/import_tradebook.py`:
 
 1. In Console (console.zerodha.com), go to **Reports → Tradebook**, pick a
    financial year, and download the CSV. Repeat per year for however far

@@ -3,7 +3,7 @@ import os
 from datetime import date
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, Form, Header, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, Response, UploadFile
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -11,7 +11,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import analytics, benchmark, dashboard_data, models, schemas, sectors, settings, tax_report
+from . import analytics, benchmark, dashboard_data, models, schemas, sectors, settings, tax_report, tradebook_import
 from .database import Base, engine, get_db, run_migrations
 from .fy import fy_bounds, fy_label_for_date, fy_options
 from .insights import generate_weekly_insight
@@ -366,6 +366,27 @@ def refresh_sectors(db: Session = Depends(get_db)):
     ]
     sectors.refresh_symbols(db, symbols)
     return RedirectResponse(url="/positions?state=open", status_code=303)
+
+
+@app.get("/import")
+def import_page(request: Request):
+    return templates.TemplateResponse(request, "import.html", {"error": None, "result": None, "summary": None})
+
+
+@app.post("/import")
+def import_submit(request: Request, file: UploadFile = File(...), db: Session = Depends(get_db)):
+    """Backfill a missed day from a Console Tradebook CSV, from the browser.
+    Behind the PIN like every page, so no API key is needed; re-importing the
+    same file is safe (trades already present are skipped by trade_id)."""
+    raw = file.file.read(tradebook_import.MAX_BYTES + 1)
+    try:
+        summary = tradebook_import.parse_tradebook(raw)
+    except tradebook_import.TradebookError as exc:
+        return templates.TemplateResponse(
+            request, "import.html", {"error": str(exc), "result": None, "summary": None}, status_code=400
+        )
+    result = ingest_trades(db, summary["trades"])
+    return templates.TemplateResponse(request, "import.html", {"error": None, "result": result, "summary": summary})
 
 
 @app.get("/trades")

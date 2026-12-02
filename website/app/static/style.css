@@ -307,3 +307,17 @@ body {
   background: rgba(255, 255, 255, 0.4); cursor: pointer; padding: 0; border: none;
 }
 .quote-dots .dot.active { background: white; }
+
+/* ----- Tradebook import page ----- */
+.import-steps { margin: 12px 0 16px; padding-left: 20px; line-height: 1.6; }
+.import-form { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
+.import-form input[type="file"] { max-width: 100%; color: var(--text); }
+.import-form button {
+  background: var(--accent); color: white; border: none; padding: 8px 18px;
+  border-radius: 6px; cursor: pointer; font-size: 14px;
+}
+.import-result h2 { margin-top: 0; }
+.import-error { border-color: var(--negative); }
+.import-error h2 { color: var(--negative); }
+.import-ok { border-color: var(--positive); }
+.import-warning { color: #b45309; background: rgba(180, 83, 9, .1); border-radius: 8px; padding: 8px 12px; }

@@ -90,7 +90,8 @@ previous day's until the next morning), so a run that starts after the next
 session begins fetches nothing for the day it was meant to cover - and still
 shows as a green run with "Fetched 0 trade(s)". That is why there are several
 runs (importing twice is harmless). If a day does get missed, backfill it from
-Console's Tradebook CSV: see `docs/WEBSITE_SETUP.md`, section 3b.
+Console's Tradebook CSV - upload it on the website's **Import** page (see
+`docs/WEBSITE_SETUP.md`, section 3b).
 
 ## 5. Test it
 
