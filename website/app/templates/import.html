@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block title %}Import Tradebook · Trading Journal{% endblock %}
+{% block content %}
+<section class="panel">
+  <h1>Import a Tradebook CSV</h1>
+  <p>
+    Use this when a day didn&rsquo;t sync. The daily sync can only read the <em>current</em> trading day from Zerodha,
+    so a missed day has to come from Console&rsquo;s Tradebook export.
+  </p>
+  <ol class="import-steps">
+    <li>In <a href="https://console.zerodha.com" target="_blank" rel="noopener">Console</a> go to
+      <strong>Reports &rarr; Tradebook</strong>, choose <strong>Equity</strong>, set the date range to the missed day(s), and
+      download the <strong>CSV</strong>.</li>
+    <li>Upload it below.</li>
+  </ol>
+
+  <form method="post" action="/import" enctype="multipart/form-data" class="import-form">
+    <input type="file" name="file" accept=".csv,text/csv" required aria-label="Tradebook CSV file">
+    <button type="submit">Import</button>
+  </form>
+  <p class="muted-note">
+    Safe to upload the same file twice &mdash; trades already in the journal are skipped. The export has no product column,
+    so each symbol-day is treated as intraday (MIS) when buys and sells net to zero, otherwise delivery (CNC).
+  </p>
+</section>
+
+{% if error %}
+<section class="panel import-result import-error" role="alert">
+  <h2>Couldn&rsquo;t import that file</h2>
+  <p>{{ error }}</p>
+</section>
+{% endif %}
+
+{% if result %}
+<section class="panel import-result import-ok" role="status">
+  <h2>{{ "Imported %d new trade%s"|format(result.imported, "" if result.imported == 1 else "s") if result.imported else "Nothing new to import" }}</h2>
+  <div class="detail-grid" style="margin-top: 0;">
+    <div><span class="stat-label">Rows in the file</span><span class="stat-value">{{ summary.rows }}</span></div>
+    <div><span class="stat-label">New</span><span class="stat-value">{{ result.imported }}</span></div>
+    <div><span class="stat-label">Already in the journal</span><span class="stat-value">{{ result.skipped }}</span></div>
+    <div><span class="stat-label">Intraday / delivery rows</span><span class="stat-value">{{ summary.mis }} / {{ summary.cnc }}</span></div>
+  </div>
+  <p class="muted-note">
+    {% if summary.dates|length == 1 %}Trade date: {{ summary.dates[0] }}.{% else %}Trade dates: {{ summary.dates[0] }} to {{ summary.dates[-1] }} ({{ summary.dates|length }} days).{% endif %}
+    {% if result.imported == 0 %}Every row was already there, so nothing changed.{% endif %}
+  </p>
+  {% for w in summary.warnings %}<p class="import-warning">{{ w }}</p>{% endfor %}
+  <p><a href="/">See it on the dashboard</a> &middot; <a href="/positions">Open the trades list</a></p>
+</section>
+{% endif %}
+{% endblock %}

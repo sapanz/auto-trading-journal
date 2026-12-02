@@ -17,6 +17,7 @@
         <a href="/analytics" class="{{ 'active' if request.url.path.startswith('/analytics') else '' }}">Analytics</a>
         <a href="/tax-report" class="{{ 'active' if request.url.path.startswith('/tax-report') else '' }}">Tax Report</a>
         <a href="/positions" class="{{ 'active' if request.url.path.startswith('/positions') else '' }}">Trades</a>
+        <a href="/import" class="{{ 'active' if request.url.path.startswith('/import') else '' }}">Import</a>
         <a href="/insights" class="{{ 'active' if request.url.path.startswith('/insights') else '' }}">Insights</a>
       </nav>
       {% if request.session.get('authenticated') %}
