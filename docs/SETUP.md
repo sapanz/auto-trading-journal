@@ -79,10 +79,18 @@ In this repository: **Settings → Secrets and variables → Actions**, add:
 | `ODOO_URL` | e.g. `https://journal.odoo.com` |
 | `ODOO_API_KEY` | The `trading_journal.api_key` value from step 2 |
 
-The workflow at `.github/workflows/fetch-trades.yml` runs weekdays at
-15:35 IST (10:05 UTC), shortly after market close, and can also be
-triggered manually from the **Actions** tab (**Run workflow**) to backfill
-or test.
+The workflow at `.github/workflows/fetch-trades.yml` runs weekdays from
+15:35 IST (10:05 UTC), shortly after market close, with a few repeat runs
+over the next two hours, and can also be triggered manually from the
+**Actions** tab (**Run workflow**) to backfill or test.
+
+GitHub starts scheduled runs on a best-effort basis and has been up to ~22
+hours late. Kite only returns the *current* day's trades (and keeps the
+previous day's until the next morning), so a run that starts after the next
+session begins fetches nothing for the day it was meant to cover - and still
+shows as a green run with "Fetched 0 trade(s)". That is why there are several
+runs (importing twice is harmless). If a day does get missed, backfill it from
+Console's Tradebook CSV: see `docs/WEBSITE_SETUP.md`, section 3b.
 
 ## 5. Test it
 
