@@ -9,7 +9,7 @@ unit tested in tests/dashboard_logic.test.mjs).
 """
 from sqlalchemy.orm import Session, selectinload
 
-from . import models
+from . import contracts, models
 
 
 def _iso(value):
@@ -39,12 +39,18 @@ def position_record(p: models.Position) -> dict:
         "rating": p.rating,
         "note": p.notes or "",
         "type": p.trade_type or "",
+        # booked by hand (an expiry settlement) rather than from Zerodha fills: can be undone
+        "manual": bool(p.exit_trades) and all(t.trade_id.startswith(models.MANUAL_TRADE_PREFIX) for t in p.exit_trades),
     }
 
 
-def active_record(p: models.Position) -> dict:
-    """One open position. `date` is the entry date; `stop` is the stop-loss
-    price or None; `type` is "" until the user picks one."""
+def active_record(p: models.Position, today) -> dict:
+    """One open position (a single buy/sell lot; the page clubs lots of the same
+    holding). `date` is the entry date; `stop` is the stop-loss price or None;
+    `type` is "" until the user picks one. For an F&O contract, `expiry` is its
+    expiry date (the month's last day when only the month is known - see
+    contracts.py) and `expired` says it is certainly past it."""
+    expiry = contracts.contract_expiry(p.tradingsymbol)
     return {
         "id": p.id,
         "sym": p.tradingsymbol,
@@ -57,6 +63,9 @@ def active_record(p: models.Position) -> dict:
         "invested": round(p.entry_value or 0.0, 2),
         "stop": round(p.stop_loss, 2) if p.stop_loss else None,
         "type": p.trade_type or "",
+        "expiry": expiry[0].isoformat() if expiry else None,
+        "expiryExact": bool(expiry and expiry[1]),
+        "expired": bool(expiry and expiry[0] < today),
     }
 
 
@@ -78,7 +87,7 @@ def load_closed_positions(db: Session) -> list[models.Position]:
     whole page down."""
     return (
         db.query(models.Position)
-        .options(selectinload(models.Position.tags))
+        .options(selectinload(models.Position.tags), selectinload(models.Position.exit_trades))
         .filter(
             models.Position.state == "closed",
             models.Position.exit_date.isnot(None),
@@ -92,7 +101,8 @@ def load_closed_positions(db: Session) -> list[models.Position]:
 def build_payload(db: Session, capital: float = 0.0, risk_percent: float = 1.0) -> dict:
     """{"trades": [...], "active": [...], "meta": {...}} - serialised into the page as JSON."""
     trades = [position_record(p) for p in load_closed_positions(db)]
-    active = [active_record(p) for p in load_open_positions(db)]
+    today = contracts.today_ist()
+    active = [active_record(p, today) for p in load_open_positions(db)]
     return {
         "trades": trades,
         "active": active,

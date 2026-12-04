@@ -76,7 +76,8 @@ def test_payload_lists_open_positions_as_active_trades(client):
     assert [a["sym"] for a in data["active"]] == ["INFY", "TCS"]                # longest-held first; the closed trade is not here
     infy = data["active"][0]
     assert infy == {"id": infy["id"], "sym": "INFY", "prod": "CNC", "dir": "LONG", "qty": 20, "entry": 1500.0,
-                    "entryTs": "2026-11-18T10:00:00", "date": "2026-11-18", "invested": 30000.0, "stop": None, "type": ""}
+                    "entryTs": "2026-11-18T10:00:00", "date": "2026-11-18", "invested": 30000.0, "stop": None, "type": "",
+                    "expiry": None, "expiryExact": False, "expired": False}
     assert data["active"][1]["entry"] == 3200.5 and data["active"][1]["invested"] == 16002.5
     assert data["meta"]["openCount"] == 2 and data["meta"]["tradeTypes"] == ["Swing", "Positional", "F&O", "Investing"]
     assert [t["sym"] for t in data["trades"]] == ["RELIANCE"] and data["trades"][0]["type"] == ""
@@ -177,13 +178,63 @@ def test_notes_and_rating_survive_a_later_trade_in_the_same_symbol(client):
     assert (second["notes"], second["rating"], second["type"], second["tags"]) == (None, None, None, [])   # not copied onto the new trade
 
 
-def test_a_stop_and_type_survive_adding_to_a_holding(client):
+def test_a_stop_and_type_survive_adding_to_a_holding_and_cover_the_new_lot(client):
     pid = one_open_lot(client)
+    edit(pid, notes="first buy", rating=4, tags=["Breakout"])
     plan(client, pid, {"tradeType": "Positional", "stopLoss": 3050})
     ingest(client, leg("TCS-B2", "TCS", "BUY", 5, 3300.0, "2026-11-25 10:00:00", product="CNC"))
     first, added = positions("TCS")
     assert first["state"] == "open" and (first["type"], first["stop"]) == ("Positional", 3050.0)
-    assert (added["entry_date"], added["type"], added["stop"]) == ("2026-11-25", None, None)             # the new lot starts blank
+    assert (first["notes"], first["rating"], first["tags"]) == ("first buy", 4, ["Breakout"])
+    # one holding, one stop: the lot you add to it takes the holding's stop and type ...
+    assert (added["entry_date"], added["type"], added["stop"]) == ("2026-11-25", "Positional", 3050.0)
+    # ... but not the notes, rating or tags, which belong to that particular buy
+    assert (added["notes"], added["rating"], added["tags"]) == (None, None, [])
+
+
+def test_an_added_lot_inherits_from_the_latest_lot_that_has_a_value(client):
+    one_open_lot(client)
+    ingest(client, leg("TCS-B2", "TCS", "BUY", 5, 3300.0, "2026-11-25 10:00:00", product="CNC"))
+    first, second = positions("TCS")
+    edit(first["id"], stop_loss=3000.0, trade_type="Swing")
+    edit(second["id"], stop_loss=3100.0)                                                   # trailed up on the later lot; no type
+    ingest(client, leg("TCS-B3", "TCS", "BUY", 2, 3350.0, "2026-11-27 10:00:00", product="CNC"))
+    third = positions("TCS")[2]
+    assert (third["stop"], third["type"]) == (3100.0, "Swing")                              # newest stop, and the type from the lot that has one
+
+
+def test_a_new_lot_for_a_different_symbol_inherits_nothing(client):
+    pid = one_open_lot(client, "TCS")
+    plan(client, pid, {"tradeType": "Swing", "stopLoss": 3000})
+    ingest(client, leg("INFY-B2", "INFY", "BUY", 5, 1500.0, "2026-11-25 10:00:00", product="CNC"))
+    assert (positions("INFY")[0]["type"], positions("INFY")[0]["stop"]) == (None, None)
+
+
+# ---------- one holding, one stop ----------
+
+def test_plan_on_an_open_lot_covers_every_lot_of_the_holding(client):
+    first = one_open_lot(client)
+    ingest(client, leg("TCS-B2", "TCS", "BUY", 5, 3300.0, "2026-11-25 10:00:00", product="CNC"))
+    assert plan(client, first, {"tradeType": "Swing", "stopLoss": 3100}).status_code == 200
+    assert [(p["type"], p["stop"]) for p in positions("TCS")] == [("Swing", 3100.0), ("Swing", 3100.0)]
+    plan(client, positions("TCS")[1]["id"], {"stopLoss": None})                              # any lot's id reaches the whole holding
+    assert [p["stop"] for p in positions("TCS")] == [None, None]
+    assert [p["type"] for p in positions("TCS")] == ["Swing", "Swing"]
+
+
+def test_plan_does_not_reach_other_symbols_products_or_closed_trades(client):
+    ingest(client, leg("P1", "TCS", "BUY", 10, 3200.0, "2026-11-10 10:00:00", product="CNC"),
+           leg("P2", "TCS", "SELL", 10, 3250.0, "2026-11-12 10:00:00", product="CNC"))   # a closed TCS CNC trade
+    one_open_lot(client, "TCS", day="2026-11-20")                                            # an open TCS CNC lot after it
+    lot = next(p["id"] for p in positions("TCS", "CNC") if p["state"] == "open")
+    mis = one_open_lot(client, "TCS", product="MIS", day="2026-11-21")
+    other = one_open_lot(client, "INFY")
+    plan(client, lot, {"tradeType": "Investing", "stopLoss": 3000})
+    by = {(p["state"], p["entry_date"]): p for p in positions("TCS", "CNC")}
+    assert by[("closed", "2026-11-10")]["type"] is None
+    assert (by[("open", "2026-11-20")]["type"], by[("open", "2026-11-20")]["stop"]) == ("Investing", 3000.0)
+    assert positions("TCS", "MIS")[0]["type"] is None and positions("INFY")[0]["type"] is None
+    assert mis and other
 
 
 def test_survives_the_full_recompute_endpoint(client):
@@ -201,7 +252,7 @@ def test_other_symbols_and_products_are_left_alone(client):
     plan(client, infy, {"stopLoss": 1400})
     plan(client, mis, {"stopLoss": 3190})
     ingest(client, leg("TCS-B9", "TCS", "BUY", 1, 3250.0, "2026-11-26 10:00:00", product="CNC"))
-    assert [p["stop"] for p in positions("TCS", "CNC")] == [3000.0, None]
+    assert [p["stop"] for p in positions("TCS", "CNC")] == [3000.0, 3000.0]                  # the added lot joins the holding's stop
     assert positions("INFY")[0]["stop"] == 1400.0 and positions("TCS", "MIS")[0]["stop"] == 3190.0
 
 

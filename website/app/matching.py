@@ -226,7 +226,10 @@ def recompute_fifo(db: Session, tradingsymbol: str, product: str):
 # one symbol/product that identifies a single entry group matched to a single
 # exit group (see group_by_order), so it is stable when quantities change or
 # unrelated trades arrive. When an open position later closes, its data moves
-# to the closed row that grew out of it (same direction and entry day).
+# to the closed row that grew out of it (same direction and entry day), and if a
+# settlement is undone the reopened position gets its data back. A lot added to a
+# holding on a later day inherits the holding's trade type and stop loss, since
+# the dashboard shows all lots of a stock as one holding with one stop.
 # ---------------------------------------------------------------------------
 
 _USER_FIELDS = ("notes", "rating", "trade_type", "stop_loss")
@@ -278,6 +281,20 @@ def _carry_user_data(new_positions: list, saved: dict):
         else:
             _put_user_data(pos, data)
             used.add(open_key)
+    for pos in new_positions:                      # open positions with no data of their own
+        if pos.state != "open" or _carry_key(pos) in saved:
+            continue
+        reopened = next((k for k in saved if k not in used and k[2] is not None and k[:2] == (pos.direction, pos.entry_date)), None)
+        if reopened:                               # a closed trade that is open again (settlement undone)
+            _put_user_data(pos, saved[reopened])
+            used.add(reopened)
+            continue
+        # a lot added to a holding: same stop and type as the holding's other lots (the latest one that has them)
+        siblings = sorted((k for k in saved if k[2] is None and k[0] == pos.direction), key=lambda k: k[1], reverse=True)
+        for field in ("trade_type", "stop_loss"):
+            donor = next((saved[k] for k in siblings if saved[k][field] is not None), None)
+            if donor:
+                setattr(pos, field, donor[field])
 
 
 def _get_or_create_tag(db: Session, name: str, css_class: str, is_system: bool = False) -> models.Tag:
