@@ -379,3 +379,77 @@ test('headline: leads with progress when there is some, otherwise names the cost
   h = L.headline(S(), S({ net: 200 }), none, { label: 'Short trades', net: 90, count: 3 });
   assert.equal(h.tone, 'neutral');
 });
+
+/* ---------- active trades ---------- */
+
+const act = (o = {}) => ({ id: 1, sym: 'TCS', prod: 'CNC', dir: 'LONG', qty: 10, entry: 100, entryTs: '2026-11-20T10:00:00', date: '2026-11-20', invested: 1000, stop: null, type: '', ...o });
+
+test('stopRisk: a long loses if the stop is below entry; a short if it is above', () => {
+  const long = L.stopRisk(act({ stop: 95 }), 100000);
+  assert.equal(long.status, 'risk'); approx(long.amount, 50); approx(long.distancePct, 5); approx(long.capitalPct, 0.05);
+  const short = L.stopRisk(act({ dir: 'SHORT', stop: 104 }), 100000);
+  assert.equal(short.status, 'risk'); approx(short.amount, 40); approx(short.distancePct, 4);
+});
+
+test('stopRisk: a trailed stop beyond entry locks in profit, one at entry is breakeven', () => {
+  const lockedLong = L.stopRisk(act({ stop: 110, qty: 20 }), 0);
+  assert.equal(lockedLong.status, 'locked'); approx(lockedLong.amount, 200); approx(lockedLong.distancePct, 10);
+  const lockedShort = L.stopRisk(act({ dir: 'SHORT', stop: 90 }), 0);
+  assert.equal(lockedShort.status, 'locked'); approx(lockedShort.amount, 100);
+  assert.equal(L.stopRisk(act({ stop: 100 }), 0).status, 'even');
+});
+
+test('stopRisk: nothing without a stop, and no capital share without capital', () => {
+  assert.equal(L.stopRisk(act({ stop: null }), 100000), null);
+  assert.equal(L.stopRisk(act({ stop: undefined }), 100000), null);
+  assert.equal(L.stopRisk(act({ stop: 90 }), 0).capitalPct, null);
+  assert.equal(L.stopRisk(act({ stop: 90 }), -5).capitalPct, null);
+  assert.equal(L.stopRisk(act({ stop: 90, entry: 0 }), 1000).distancePct, null);     // no divide by zero
+});
+
+test('exceedsRule: only a real risk beyond your per-trade percentage counts', () => {
+  // 100 shares at 100 with 100,000 capital: every rupee between entry and stop is 0.1% of capital.
+  const r = (stop, o = {}) => L.stopRisk(act({ stop, qty: 100, ...o }), 100000);
+  assert.equal(L.exceedsRule(r(95), 1), false);       // 500  -> 0.5%
+  assert.equal(L.exceedsRule(r(90), 1), false);       // 1000 -> exactly 1%: within the rule
+  assert.equal(L.exceedsRule(r(89), 1), true);        // 1100 -> 1.1%
+  assert.equal(L.exceedsRule(r(110), 1), false);      // a locked-in profit is never "risk"
+  assert.equal(L.exceedsRule(r(89), 0), false);       // no rule set
+  assert.equal(L.exceedsRule(L.stopRisk(act({ stop: 50 }), 0), 1), false);   // no capital to measure against
+  assert.equal(L.exceedsRule(null, 1), false);        // no stop
+});
+
+test('summarizeActive: totals, who still lacks a stop, and the combined risk', () => {
+  const list = [
+    act({ id: 1, invested: 1000, stop: 95, qty: 10 }),                                   // risks 50
+    act({ id: 2, invested: 2000, entry: 200, qty: 10, stop: 180 }),                      // risks 200
+    act({ id: 3, invested: 5000 }),                                                      // no stop
+    act({ id: 4, invested: 3000, stop: 120, qty: 30 }),                                  // trailed above entry: not risk
+  ];
+  const S = L.summarizeActive(list, 10000, 1);
+  assert.equal(S.count, 4); assert.equal(S.invested, 11000);
+  assert.equal(S.withStop, 3); assert.equal(S.noStop, 1);
+  approx(S.atRisk, 250); approx(S.atRiskPct, 2.5);
+  assert.equal(S.overRule, 1);                                                           // the 200 one is 2% of capital
+  const bare = L.summarizeActive(list, 0, 1);
+  assert.equal(bare.atRiskPct, null); assert.equal(bare.overRule, 0);
+  assert.deepEqual(L.summarizeActive([], 1000, 1), { count: 0, invested: 0, withStop: 0, noStop: 0, atRisk: 0, atRiskPct: 0, overRule: 0 });
+});
+
+test('heldDaysText: days while recent, then months and years', () => {
+  assert.equal(L.heldDaysText(0), 'Today');
+  assert.equal(L.heldDaysText(-2), 'Today');          // a clock a day behind the server must not say "-2 days"
+  assert.equal(L.heldDaysText(1), '1 day');
+  assert.equal(L.heldDaysText(12), '12 days');
+  assert.equal(L.heldDaysText(59), '59 days');
+  assert.equal(L.heldDaysText(60), '2 months');
+  assert.equal(L.heldDaysText(400), '13 months');
+  assert.equal(L.heldDaysText(730), '2.0 years');
+});
+
+test('activeNote: warns about an open delivery "short" unless it is tagged F&O', () => {
+  assert.match(L.activeNote(act({ dir: 'SHORT', prod: 'CNC' })), /isn.t in the journal/);
+  assert.equal(L.activeNote(act({ dir: 'SHORT', prod: 'CNC', type: 'F&O' })), '');
+  assert.equal(L.activeNote(act({ dir: 'SHORT', prod: 'NRML' })), '');
+  assert.equal(L.activeNote(act({ dir: 'LONG', prod: 'CNC' })), '');
+});
