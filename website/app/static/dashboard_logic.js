@@ -10,9 +10,12 @@
  *   { id, sym, prod, dir, qty, entry, exit, entryTs, exitTs, date, hold,
  *     gross, charges, net, roi, tags: [name], rating, note, type }
  * `date` is the exit date (YYYY-MM-DD); `type` is the trade type ("" if unset).
- * An active (open) trade record:
- *   { id, sym, prod, dir, qty, entry, entryTs, date, invested, stop, type }
- * with `date` the entry date and `stop` the stop-loss price or null.
+ * An active (open) lot record:
+ *   { id, sym, prod, dir, qty, entry, entryTs, date, invested, stop, type,
+ *     expiry, expiryExact, expired }
+ * with `date` the entry date, `stop` the stop-loss price or null, and `expiry`
+ * the contract's expiry date (F&O only; the month's last day when only the
+ * month is known). groupHoldings() clubs the lots of one stock into a holding.
  * Timestamps are naive ISO strings, so
  * hours are read from the string rather than through a Date (no time-zone
  * surprises between the server and the browser).
@@ -426,6 +429,48 @@
   /* ---------- active (open) trades ---------- */
 
   /**
+   * Clubs open lots of the same stock into holdings. Buying more of a stock on
+   * another day makes another lot in the data, but to you it is one position
+   * with one stop loss. A holding is every lot with the same symbol, product and
+   * direction: quantities and amounts add up and `entry` is the average. `stop`
+   * and `type` come from the newest lot that has one (the server keeps the lots
+   * in step, so they only differ in older data). Oldest holding first.
+   */
+  function groupHoldings(list) {
+    var map = {}, out = [];
+    list.forEach(function (a) {
+      var k = a.sym + '|' + a.prod + '|' + a.dir, g = map[k];
+      if (!g) {
+        g = map[k] = { key: k, sym: a.sym, prod: a.prod, dir: a.dir, qty: 0, invested: 0, lots: [], ids: [],
+          firstDate: a.date, lastDate: a.date, stop: null, type: '', expired: !!a.expired, expiry: a.expiry || null, expiryExact: !!a.expiryExact };
+        out.push(g);
+      }
+      g.qty += a.qty; g.invested += a.invested; g.lots.push(a); g.ids.push(a.id);
+      if (a.date < g.firstDate) g.firstDate = a.date;
+      if (a.date > g.lastDate) g.lastDate = a.date;
+    });
+    out.forEach(function (g) {
+      g.invested = Math.round(g.invested * 100) / 100;
+      g.entry = g.qty ? g.invested / g.qty : 0;
+      g.lots.sort(function (x, y) { return x.date < y.date ? -1 : x.date > y.date ? 1 : x.id - y.id; });
+      for (var i = g.lots.length - 1; i >= 0; i--) {          // newest lot first
+        var l = g.lots[i];
+        if (g.stop === null && l.stop !== null && l.stop !== undefined) g.stop = l.stop;
+        if (!g.type && l.type) g.type = l.type;
+      }
+      g.ids = g.lots.map(function (l) { return l.id; });
+    });
+    out.sort(function (x, y) { return x.firstDate < y.firstDate ? -1 : x.firstDate > y.firstDate ? 1 : x.ids[0] - y.ids[0]; });
+    return out;
+  }
+
+  /** The profit or loss (before charges) of closing a holding at `price` per unit. */
+  function settleResult(g, price) {
+    var proceeds = price * g.qty;
+    return Math.round((g.dir === 'SHORT' ? g.invested - proceeds : proceeds - g.invested) * 100) / 100;
+  }
+
+  /**
    * What hitting the stop would do. `amount` is always positive; `status` says
    * which way: 'risk' (the stop is on the losing side of entry - money you
    * stand to lose), 'locked' (a trailed stop beyond entry - profit you keep) or
@@ -555,6 +600,7 @@
     weeklyDiscipline: weeklyDiscipline, weeklyTrend: weeklyTrend, milestones: milestones,
     patternMatcher: patternMatcher, buildPatterns: buildPatterns, without: without,
     lossClusters: lossClusters, biggestLosses: biggestLosses,
+    groupHoldings: groupHoldings, settleResult: settleResult,
     stopRisk: stopRisk, exceedsRule: exceedsRule, summarizeActive: summarizeActive, heldDaysText: heldDaysText, activeNote: activeNote,
     calendarWeeks: calendarWeeks, sinceVisit: sinceVisit, headline: headline, inr: inr, pct: pct,
   };

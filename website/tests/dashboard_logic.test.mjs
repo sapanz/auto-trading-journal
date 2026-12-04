@@ -453,3 +453,66 @@ test('activeNote: warns about an open delivery "short" unless it is tagged F&O',
   assert.equal(L.activeNote(act({ dir: 'SHORT', prod: 'NRML' })), '');
   assert.equal(L.activeNote(act({ dir: 'LONG', prod: 'CNC' })), '');
 });
+
+/* ---------- clubbing lots into holdings ---------- */
+
+test('groupHoldings: lots of the same stock become one holding with totals and an average entry', () => {
+  const lots = [
+    act({ id: 7, sym: 'SBIN', qty: 60, entry: 826, invested: 49560, date: '2026-11-25' }),
+    act({ id: 3, sym: 'SBIN', qty: 120, entry: 812, invested: 97440, date: '2026-11-18' }),
+    act({ id: 5, sym: 'TCS', qty: 10, entry: 3000, invested: 30000, date: '2026-11-01' }),
+  ];
+  const [tcs, sbin] = L.groupHoldings(lots);
+  assert.equal(tcs.sym, 'TCS');                                                       // oldest holding first
+  assert.equal(sbin.qty, 180); assert.equal(sbin.invested, 147000);
+  approx(sbin.entry, 147000 / 180);                                                   // a weighted average, not the mean of two prices
+  assert.deepEqual(sbin.ids, [3, 7]);                                                 // lots listed oldest first
+  assert.equal(sbin.firstDate, '2026-11-18'); assert.equal(sbin.lastDate, '2026-11-25');
+  assert.equal(sbin.lots.length, 2);
+});
+
+test('groupHoldings: a different product or direction is a different holding', () => {
+  const g = L.groupHoldings([
+    act({ id: 1, sym: 'ITC', prod: 'CNC' }), act({ id: 2, sym: 'ITC', prod: 'MIS' }), act({ id: 3, sym: 'ITC', prod: 'CNC', dir: 'SHORT' }),
+    act({ id: 4, sym: 'ITC', prod: 'CNC' }),
+  ]);
+  assert.equal(g.length, 3);
+  assert.deepEqual(g.map(x => x.ids), [[1, 4], [2], [3]]);
+});
+
+test('groupHoldings: the stop and type come from the newest lot that has one', () => {
+  const g = L.groupHoldings([
+    act({ id: 1, date: '2026-11-01', stop: 90, type: 'Swing' }),
+    act({ id: 2, date: '2026-11-05', stop: 95, type: '' }),
+    act({ id: 3, date: '2026-11-09', stop: null, type: '' }),
+  ])[0];
+  assert.equal(g.stop, 95);            // lot 3 has none, so the newest that does
+  assert.equal(g.type, 'Swing');       // only lot 1 has a type
+  const none = L.groupHoldings([act({ id: 1 }), act({ id: 2 })])[0];
+  assert.equal(none.stop, null); assert.equal(none.type, '');
+});
+
+test('groupHoldings: stops flow into the risk numbers for the whole holding', () => {
+  const g = L.groupHoldings([act({ id: 1, qty: 10, entry: 100, invested: 1000, stop: 90 }), act({ id: 2, qty: 30, entry: 120, invested: 3600, stop: 90, date: '2026-11-22' })])[0];
+  const r = L.stopRisk(g, 0);
+  assert.equal(r.status, 'risk'); approx(r.amount, 40 * (4600 / 40 - 90));            // 40 units, average entry 115, stop 90 -> 1,000
+  const S = L.summarizeActive([g], 0, 1);
+  assert.equal(S.count, 1); assert.equal(S.invested, 4600); assert.equal(S.withStop, 1);
+});
+
+test('groupHoldings: carries the expiry through and copes with an empty list', () => {
+  const g = L.groupHoldings([act({ id: 1, sym: 'X', expired: true, expiry: '2026-10-22', expiryExact: true })])[0];
+  assert.equal(g.expired, true); assert.equal(g.expiry, '2026-10-22'); assert.equal(g.expiryExact, true);
+  assert.deepEqual(L.groupHoldings([]), []);
+  const plain = L.groupHoldings([act({ id: 1 })])[0];
+  assert.equal(plain.expired, false); assert.equal(plain.expiry, null);
+});
+
+test('settleResult: what closing at a price books, long or short', () => {
+  const long = { dir: 'LONG', qty: 75, invested: 13687.5 };
+  assert.equal(L.settleResult(long, 0), -13687.5);                                    // expired worthless: the whole premium
+  assert.equal(L.settleResult(long, 200), 1312.5);                                    // in the money
+  const short = { dir: 'SHORT', qty: 40, invested: 4000 };
+  assert.equal(L.settleResult(short, 0), 4000);                                       // sold and expired worthless: you keep it
+  assert.equal(L.settleResult(short, 150), -2000);
+});

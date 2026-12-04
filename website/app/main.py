@@ -1,5 +1,7 @@
+import datetime as dt
 import hmac
 import os
+import uuid
 from datetime import date
 from pathlib import Path
 
@@ -11,7 +13,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import analytics, benchmark, dashboard_data, models, schemas, sectors, settings, tax_report, tradebook_import
+from . import analytics, benchmark, contracts, dashboard_data, models, schemas, sectors, settings, tax_report, tradebook_import
 from .database import Base, engine, get_db, run_migrations
 from .fy import fy_bounds, fy_label_for_date, fy_options
 from .insights import generate_weekly_insight
@@ -178,23 +180,112 @@ def api_review_position(position_id: int, payload: schemas.ReviewIn, db: Session
     return {"id": pos.id, "note": pos.notes, "rating": pos.rating}
 
 
+def _open_holding(db: Session, pos: models.Position) -> list[models.Position]:
+    """Every open lot of the same holding: same symbol, product and direction.
+    Buying more of a stock on another day makes another lot (matching.py), but to
+    you it is one holding with one stop loss and one kind of trade."""
+    return (
+        db.query(models.Position)
+        .filter(
+            models.Position.state == "open",
+            models.Position.tradingsymbol == pos.tradingsymbol,
+            models.Position.product == pos.product,
+            models.Position.direction == pos.direction,
+        )
+        .order_by(models.Position.entry_time, models.Position.id)
+        .all()
+    )
+
+
 @app.post("/api/positions/{position_id}/plan")
 def api_plan_position(position_id: int, payload: schemas.PlanIn, db: Session = Depends(get_db)):
-    """Set (or clear) a position's trade type and stop loss from the dashboard.
-    Only the fields in the request are touched. A stop loss only makes sense
-    while the trade is open; the trade type can be set on any trade."""
+    """Set (or clear) a trade's type and stop loss from the dashboard. Only the
+    fields in the request are touched. On an open position the change applies to
+    the whole holding (every open lot of that symbol), since the dashboard shows
+    them as one; a closed trade is changed on its own. A stop loss only makes
+    sense while the trade is open; the trade type can be set on any trade."""
     pos = db.get(models.Position, position_id)
     if not pos:
         raise HTTPException(404)
     sent = payload.model_fields_set
     if payload.stopLoss is not None and pos.state != "open":
         raise HTTPException(400, "This trade is already closed, so it can't take a stop loss. Reload the page.")
-    if "tradeType" in sent:
-        pos.trade_type = payload.tradeType
-    if "stopLoss" in sent:
-        pos.stop_loss = round(payload.stopLoss, 2) if payload.stopLoss is not None else None
+    for target in (_open_holding(db, pos) if pos.state == "open" else [pos]):
+        if "tradeType" in sent:
+            target.trade_type = payload.tradeType
+        if "stopLoss" in sent:
+            target.stop_loss = round(payload.stopLoss, 2) if payload.stopLoss is not None else None
     db.commit()
     return {"id": pos.id, "tradeType": pos.trade_type or "", "stopLoss": pos.stop_loss}
+
+
+@app.post("/api/positions/{position_id}/settle")
+def api_settle_position(position_id: int, payload: schemas.SettleIn, db: Session = Depends(get_db)):
+    """Book the result of an option/future that has expired. Expiry leaves no sell
+    trade behind, so the position would otherwise stay open for ever and its profit
+    or loss never count. This adds one manual closing trade (MANUAL-... id) for the
+    whole holding's quantity at the price you give - 0 if it expired worthless, the
+    settlement value otherwise - dated on the expiry or any day between your last
+    entry and the expiry. Only for contracts the symbol shows are already past
+    expiry; anything else with a missing sell should be imported instead, or the
+    real trade would later be counted twice."""
+    pos = db.get(models.Position, position_id)
+    if not pos:
+        raise HTTPException(404)
+    if pos.state != "open":
+        raise HTTPException(400, "This trade is already closed. Reload the page.")
+    expiry = contracts.contract_expiry(pos.tradingsymbol)
+    if not expiry or expiry[0] >= contracts.today_ist():
+        raise HTTPException(400, "Only a contract that has already expired can be settled here. If a sell trade is missing, import it from the Tradebook on the Import page.")
+    lots = _open_holding(db, pos)
+    last_entry = max(l.entry_time for l in lots)
+    if payload.exitDate < last_entry.date():
+        raise HTTPException(400, f"The settlement date can't be before your last entry on {last_entry.date().isoformat()}.")
+    if payload.exitDate > expiry[0]:
+        raise HTTPException(400, f"A contract can't settle after it expires ({expiry[0].isoformat()}).")
+
+    when = max(dt.datetime.combine(payload.exitDate, dt.time(15, 30)), last_entry + dt.timedelta(seconds=1))
+    trade = models.Trade(
+        trade_id=models.MANUAL_TRADE_PREFIX + uuid.uuid4().hex[:16],
+        order_id="MANUAL-SETTLEMENT",
+        tradingsymbol=pos.tradingsymbol,
+        exchange=next((t.exchange for l in lots for t in l.entry_trades if t.exchange), "NFO"),
+        product=pos.product,
+        transaction_type="SELL" if pos.direction == "LONG" else "BUY",
+        quantity=sum(l.quantity for l in lots),
+        price=payload.price,
+        order_timestamp=when,
+        exchange_timestamp=when,
+        trade_date=payload.exitDate,
+    )
+    db.add(trade)
+    db.flush()
+    recompute_fifo(db, pos.tradingsymbol, pos.product)
+    db.commit()
+    return {"ok": True, "tradeId": trade.trade_id, "quantity": trade.quantity}
+
+
+@app.post("/api/positions/{position_id}/unsettle")
+def api_unsettle_position(position_id: int, db: Session = Depends(get_db)):
+    """Undo a settlement entered by hand: remove its manual closing trade so the
+    position is open again (and can be settled again with the right price). Only
+    trades booked that way can be undone; a settlement that covered several lots
+    is undone for all of them."""
+    pos = db.get(models.Position, position_id)
+    if not pos:
+        raise HTTPException(404)
+    exits = list(pos.exit_trades)
+    manual = [t for t in exits if t.trade_id.startswith(models.MANUAL_TRADE_PREFIX)]
+    if pos.state != "closed" or not manual or len(manual) != len(exits):
+        raise HTTPException(400, "Only a settlement you entered by hand can be undone.")
+    symbol, product, ids = pos.tradingsymbol, pos.product, [t.id for t in manual]
+    db.execute(models.position_exit_trades.delete().where(models.position_exit_trades.c.trade_id.in_(ids)))
+    db.query(models.Trade).filter(models.Trade.id.in_(ids)).delete(synchronize_session=False)
+    db.flush()
+    db.expire_all()
+    recompute_fifo(db, symbol, product)
+    db.commit()
+    return {"ok": True}
 
 
 @app.get("/analytics")

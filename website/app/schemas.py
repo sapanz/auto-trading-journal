@@ -57,6 +57,15 @@ class ReviewIn(BaseModel):
     rating: Optional[int] = Field(default=None, ge=1, le=5)
 
 
+def _non_finite_to_text(value):
+    """Python's JSON parser accepts NaN/Infinity, but a 422 reply echoes the
+    rejected value back and JSON can't encode it - that would be a 500. Handing
+    the validator a string instead keeps the reply encodable."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return "not a finite number"
+    return value
+
+
 class PlanIn(BaseModel):
     """Trade type and stop loss from the dashboard. Only the fields actually
     sent are changed (a null or empty value clears that field), so picking a
@@ -67,12 +76,7 @@ class PlanIn(BaseModel):
     @field_validator("stopLoss", mode="before")
     @classmethod
     def _finite(cls, value):
-        # Python's JSON parser accepts NaN/Infinity, but the 422 reply echoes the
-        # rejected value back and JSON can't encode it - that would be a 500.
-        # Handing the validator a string instead keeps the reply encodable.
-        if isinstance(value, float) and not math.isfinite(value):
-            return "not a finite number"
-        return value
+        return _non_finite_to_text(value)
 
     @field_validator("tradeType")
     @classmethod
@@ -82,6 +86,18 @@ class PlanIn(BaseModel):
         if value not in TRADE_TYPES:
             raise ValueError("Trade type must be one of: " + ", ".join(TRADE_TYPES))
         return value
+
+
+class SettleIn(BaseModel):
+    """How an expired option/future finished: what each unit was worth at
+    settlement (0 if it expired worthless) and the day it settled."""
+    price: float = Field(ge=0, lt=1e9, allow_inf_nan=False)
+    exitDate: dt.date
+
+    @field_validator("price", mode="before")
+    @classmethod
+    def _finite(cls, value):
+        return _non_finite_to_text(value)
 
 
 def _parse_dt(value: str, fallback_date: Optional[dt.date] = None) -> dt.datetime:

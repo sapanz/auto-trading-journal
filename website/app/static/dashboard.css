@@ -144,6 +144,23 @@
 .ac-note { font-size: 12.5px; color: var(--focus); background: var(--focus-bg); border-radius: 8px; padding: 6px 9px; margin-top: 6px !important; }
 .ac-note a { color: inherit; font-weight: 600; }
 
+.lots { font-size: 12.5px; color: var(--muted); }
+.lots summary { cursor: pointer; width: fit-content; }
+.lots ul { margin: 4px 0 0; padding-left: 18px; }
+.expired-box { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--border); }
+.expired-box h3 { font-size: 15px; margin-bottom: 2px; }
+.expired-box > p { max-width: 720px; }
+.expired-card { border-left: 3px solid var(--muted); }
+.settle-row { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 8px; padding-top: 10px; border-top: 1px solid var(--border); }
+.settle-row label { display: flex; flex-direction: column; gap: 2px; }
+.home .settle-row input {
+  background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 8px;
+  padding: 6px 9px; font: inherit; font-size: 14px; width: 130px; font-variant-numeric: tabular-nums;
+}
+.home .settle-row input:disabled { opacity: .6; }
+.settle-result { font-size: 13.5px; margin: 6px 0 4px !important; }
+.manual-note { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; background: var(--focus-bg); border-radius: 8px; padding: 6px 10px; }
+
 /* ----- layout ----- */
 .home-cols { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 20px; align-items: start; }
 .home-cols.even { grid-template-columns: repeat(2, minmax(0, 1fr)); }

@@ -9,6 +9,11 @@ from .database import Base
 # API, the dashboard payload and the tests share one list.
 TRADE_TYPES = ("Swing", "Positional", "F&O", "Investing")
 
+# Trades the user entered by hand (e.g. the settlement of an expired option, which
+# has no sell trade of its own) carry this prefix in their trade_id, so they can
+# be told apart from fills that came from Zerodha - and undone.
+MANUAL_TRADE_PREFIX = "MANUAL-"
+
 position_tags = Table(
     "position_tags",
     Base.metadata,

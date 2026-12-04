@@ -53,8 +53,10 @@ deployed somewhere reachable.
 - **A progress-first home dashboard** (`/`): discipline, clean-trade streaks,
   milestones and journaling up top with the real P&L beside them, an
   interactive equity curve, "what if I hadn't taken…" what-ifs, a clickable
-  calendar, an **active trades** section (open positions with a stop loss you
-  set, the rupees it risks, and a Swing / Positional / F&O / Investing badge),
+  calendar, an **active trades** section (open holdings, same stock clubbed
+  into one card, with a stop loss you set, the rupees it risks, and a Swing /
+  Positional / F&O / Investing badge; expired options and futures are split out
+  so you can settle them and book the result),
   and a filterable trades table with inline notes — see
   [docs/WEBSITE_SETUP.md](docs/WEBSITE_SETUP.md#3d-the-home-dashboard-).
 - **Weekly insight digest**: win rate, net P&L, best/worst symbol, and
