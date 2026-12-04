@@ -8,8 +8,12 @@
  *
  * A trade record (see dashboard_data.py):
  *   { id, sym, prod, dir, qty, entry, exit, entryTs, exitTs, date, hold,
- *     gross, charges, net, roi, tags: [name], rating, note }
- * `date` is the exit date (YYYY-MM-DD); timestamps are naive ISO strings, so
+ *     gross, charges, net, roi, tags: [name], rating, note, type }
+ * `date` is the exit date (YYYY-MM-DD); `type` is the trade type ("" if unset).
+ * An active (open) trade record:
+ *   { id, sym, prod, dir, qty, entry, entryTs, date, invested, stop, type }
+ * with `date` the entry date and `stop` the stop-loss price or null.
+ * Timestamps are naive ISO strings, so
  * hours are read from the string rather than through a Date (no time-zone
  * surprises between the server and the browser).
  */
@@ -419,6 +423,69 @@
     return cols;
   }
 
+  /* ---------- active (open) trades ---------- */
+
+  /**
+   * What hitting the stop would do. `amount` is always positive; `status` says
+   * which way: 'risk' (the stop is on the losing side of entry - money you
+   * stand to lose), 'locked' (a trailed stop beyond entry - profit you keep) or
+   * 'even'. `distancePct` is how far the stop sits from entry, `capitalPct` the
+   * amount as a share of capital (null when capital isn't set). Null with no stop.
+   */
+  function stopRisk(a, capital) {
+    if (a.stop === null || a.stop === undefined) return null;
+    var perShare = a.dir === 'SHORT' ? a.stop - a.entry : a.entry - a.stop;   // > 0: the stop is on the losing side
+    var amount = Math.abs(perShare) * a.qty;
+    return {
+      status: perShare > 0 ? 'risk' : perShare < 0 ? 'locked' : 'even',
+      amount: amount,
+      distancePct: a.entry ? Math.abs(perShare) / a.entry * 100 : null,
+      capitalPct: capital > 0 ? amount / capital * 100 : null,
+    };
+  }
+
+  /** Is this stop risking more of your capital than your per-trade rule allows? */
+  function exceedsRule(risk, riskPercent) {
+    return !!(risk && risk.status === 'risk' && risk.capitalPct !== null && riskPercent > 0 && risk.capitalPct > riskPercent + 1e-9);
+  }
+
+  /** The numbers for the Active trades header. */
+  function summarizeActive(list, capital, riskPercent) {
+    var s = { count: list.length, invested: 0, withStop: 0, noStop: 0, atRisk: 0, atRiskPct: null, overRule: 0 };
+    list.forEach(function (a) {
+      s.invested += a.invested;
+      var r = stopRisk(a, capital);
+      if (!r) { s.noStop++; return; }
+      s.withStop++;
+      if (r.status === 'risk') s.atRisk += r.amount;
+      if (exceedsRule(r, riskPercent)) s.overRule++;
+    });
+    if (capital > 0) s.atRiskPct = s.atRisk / capital * 100;
+    return s;
+  }
+
+  /** "Today", "1 day", "12 days", "5 months", "2.3 years" - for a holding that may be weeks or years old. */
+  function heldDaysText(days) {
+    if (days <= 0) return 'Today';
+    if (days === 1) return '1 day';
+    if (days < 60) return days + ' days';
+    if (days < 730) return Math.round(days / 30.4) + ' months';
+    return (days / 365).toFixed(1) + ' years';
+  }
+
+  /**
+   * A short caution for an open position that can't be what it looks like:
+   * delivery (CNC) can't be sold short, so an open "short" in delivery is almost
+   * always a sale of shares whose purchase isn't in the journal (an earlier day
+   * that was never synced). Tagging it F&O (where shorts are real) dismisses it.
+   */
+  function activeNote(a) {
+    if (a.prod === 'CNC' && a.dir === 'SHORT' && a.type !== 'F&O') {
+      return 'Delivery can\u2019t be sold short \u2014 this is most likely a sale of shares whose purchase isn\u2019t in the journal yet (an earlier day that was never synced).';
+    }
+    return '';
+  }
+
   /* ---------- since your last visit ---------- */
 
   /** What happened after the newest trade you'd already seen (a timestamp string). */
@@ -488,6 +555,7 @@
     weeklyDiscipline: weeklyDiscipline, weeklyTrend: weeklyTrend, milestones: milestones,
     patternMatcher: patternMatcher, buildPatterns: buildPatterns, without: without,
     lossClusters: lossClusters, biggestLosses: biggestLosses,
+    stopRisk: stopRisk, exceedsRule: exceedsRule, summarizeActive: summarizeActive, heldDaysText: heldDaysText, activeNote: activeNote,
     calendarWeeks: calendarWeeks, sinceVisit: sinceVisit, headline: headline, inr: inr, pct: pct,
   };
 }));

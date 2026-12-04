@@ -156,10 +156,11 @@ def dashboard(request: Request, db: Session = Depends(get_db)):
     embedded payload (see dashboard_data.py and static/dashboard.js).
     Analytics keeps the deeper FY-by-FY charts."""
     capital = _parse_float(settings.get_setting(db, RISK_CAPITAL_KEY, "0"), 0.0)
+    risk_percent = _parse_float(settings.get_setting(db, RISK_PERCENT_KEY, DEFAULT_RISK_PERCENT), 1.0)
     return templates.TemplateResponse(
         request,
         "dashboard.html",
-        {"payload": dashboard_data.build_payload(db, capital), "asset_v": ASSET_V},
+        {"payload": dashboard_data.build_payload(db, capital, risk_percent), "asset_v": ASSET_V},
     )
 
 
@@ -175,6 +176,25 @@ def api_review_position(position_id: int, payload: schemas.ReviewIn, db: Session
     pos.rating = payload.rating
     db.commit()
     return {"id": pos.id, "note": pos.notes, "rating": pos.rating}
+
+
+@app.post("/api/positions/{position_id}/plan")
+def api_plan_position(position_id: int, payload: schemas.PlanIn, db: Session = Depends(get_db)):
+    """Set (or clear) a position's trade type and stop loss from the dashboard.
+    Only the fields in the request are touched. A stop loss only makes sense
+    while the trade is open; the trade type can be set on any trade."""
+    pos = db.get(models.Position, position_id)
+    if not pos:
+        raise HTTPException(404)
+    sent = payload.model_fields_set
+    if payload.stopLoss is not None and pos.state != "open":
+        raise HTTPException(400, "This trade is already closed, so it can't take a stop loss. Reload the page.")
+    if "tradeType" in sent:
+        pos.trade_type = payload.tradeType
+    if "stopLoss" in sent:
+        pos.stop_loss = round(payload.stopLoss, 2) if payload.stopLoss is not None else None
+    db.commit()
+    return {"id": pos.id, "tradeType": pos.trade_type or "", "stopLoss": pos.stop_loss}
 
 
 @app.get("/analytics")

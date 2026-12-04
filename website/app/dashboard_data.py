@@ -1,10 +1,11 @@
 """The data behind the home dashboard.
 
 The page is interactive without round trips: the server embeds every closed
-position once (compact records) and static/dashboard_logic.js does the ranges,
-streaks, what-ifs and so on in the browser. This module only shapes the rows -
-no statistics are computed here, so there is a single source of truth for the
-numbers (the JS, unit tested in tests/dashboard_logic.test.mjs).
+position once (compact records), plus the open ("active") ones, and
+static/dashboard_logic.js does the ranges, streaks, what-ifs, stop-loss risk and
+so on in the browser. This module only shapes the rows - no statistics are
+computed here, so there is a single source of truth for the numbers (the JS,
+unit tested in tests/dashboard_logic.test.mjs).
 """
 from sqlalchemy.orm import Session, selectinload
 
@@ -37,7 +38,37 @@ def position_record(p: models.Position) -> dict:
         "tags": sorted(t.name for t in p.tags),
         "rating": p.rating,
         "note": p.notes or "",
+        "type": p.trade_type or "",
     }
+
+
+def active_record(p: models.Position) -> dict:
+    """One open position. `date` is the entry date; `stop` is the stop-loss
+    price or None; `type` is "" until the user picks one."""
+    return {
+        "id": p.id,
+        "sym": p.tradingsymbol,
+        "prod": p.product,
+        "dir": p.direction,
+        "qty": p.quantity,
+        "entry": round(p.entry_price or 0.0, 2),
+        "entryTs": _iso(p.entry_time),
+        "date": p.entry_date.isoformat(),
+        "invested": round(p.entry_value or 0.0, 2),
+        "stop": round(p.stop_loss, 2) if p.stop_loss else None,
+        "type": p.trade_type or "",
+    }
+
+
+def load_open_positions(db: Session) -> list[models.Position]:
+    """Open positions, longest-held first (stable, so a row doesn't jump when
+    you set its stop loss)."""
+    return (
+        db.query(models.Position)
+        .filter(models.Position.state == "open")
+        .order_by(models.Position.entry_time.asc(), models.Position.id.asc())
+        .all()
+    )
 
 
 def load_closed_positions(db: Session) -> list[models.Position]:
@@ -58,14 +89,17 @@ def load_closed_positions(db: Session) -> list[models.Position]:
     )
 
 
-def build_payload(db: Session, capital: float = 0.0) -> dict:
-    """{"trades": [...], "meta": {...}} - serialised into the page as JSON."""
+def build_payload(db: Session, capital: float = 0.0, risk_percent: float = 1.0) -> dict:
+    """{"trades": [...], "active": [...], "meta": {...}} - serialised into the page as JSON."""
     trades = [position_record(p) for p in load_closed_positions(db)]
-    open_count = db.query(models.Position).filter(models.Position.state == "open").count()
+    active = [active_record(p) for p in load_open_positions(db)]
     return {
         "trades": trades,
+        "active": active,
         "meta": {
             "capital": capital if capital and capital > 0 else 0,
-            "openCount": open_count,
+            "riskPercent": risk_percent if risk_percent and risk_percent > 0 else 0,
+            "openCount": len(active),
+            "tradeTypes": list(models.TRADE_TYPES),
         },
     }

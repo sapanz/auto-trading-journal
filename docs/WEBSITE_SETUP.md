@@ -165,6 +165,24 @@ beside it rather than leading the page:
   Quick Scalp or revenge flag), current clean-trade streak, journal habit
   (trades with a note or rating) and average loss, each compared with the
   previous period and clickable through to the matching trades.
+- **Active trades**: every open position as a card - quantity, entry price,
+  how long you have held it, and what it ties up - with two things you fill in
+  yourself:
+  - a **trade-type badge** (Swing, Positional, F&O or Investing). It is a
+    dropdown drawn as a pill; set it on an active trade or, from a closed
+    trade's Details panel, on a finished one. It shows beside the symbol in the
+    trades table and the trades search matches it.
+  - a **stop loss** price. Once set, the card shows what hitting it would cost
+    (rupees, % below/above entry and, if you have set capital on the Risk
+    Management page, % of capital), flags a stop that risks more than your
+    per-trade risk %, and shows a stop trailed past your entry as profit locked
+    in. The header counts how many active trades still have no stop and the
+    total you would lose if every stop were hit.
+  There is no live price feed, so this is about risk at your stop, not unrealised
+  P&L. A holding added to on a later day is a separate card (one per buy day),
+  each with its own stop. An open delivery "short" is almost always a sale of
+  shares whose purchase never reached the journal (see the Import page); the card
+  says so.
 - **Where you stand**: net P&L with the gross → charges → net breakdown, change
   vs the previous period, recovery from your low, and an interactive equity
   curve (click a point to open that day; per-trade on the latest-day range).
@@ -183,10 +201,19 @@ How it works: the server embeds every closed position once as JSON
 (`app/dashboard_data.py`); all statistics are computed in the browser by
 `app/static/dashboard_logic.js` (no round trips when you change a range or toggle
 a chip) and rendered by `app/static/dashboard.js`. Notes and ratings are saved
-through `POST /api/positions/{id}/review` (PIN-protected like every page). To tune
+through `POST /api/positions/{id}/review`, and trade type / stop loss through
+`POST /api/positions/{id}/plan` (both PIN-protected like every page). To tune
 what counts as a "flag" or the milestone tiers, edit `ATTENTION_TAGS` and
 `milestones()` in `dashboard_logic.js`. The deeper FY-by-FY charts are still on
 `/analytics`.
+
+**What you type survives new trades.** Positions are rebuilt from the raw trades
+whenever another trade in the same symbol and product arrives (or after
+`/api/positions/recompute`). The rebuild carries your notes, rating, strategy tags,
+trade type and stop loss across to the matching position: same direction and entry
+day, and an open position that closes hands them to the closed trade. Adding to a
+holding therefore does not wipe the stop on the lot you already had. (Before this,
+notes and ratings on a symbol were lost the next time that symbol traded.)
 
 ### Running the tests
 
@@ -194,7 +221,7 @@ what counts as a "flag" or the milestone tiers, edit `ATTENTION_TAGS` and
 # calculation layer (Node 18+, no dependencies)
 node --test website/tests/dashboard_logic.test.mjs
 
-# the FastAPI side (login, embedded data, the review endpoint, other pages)
+# the FastAPI side (login, embedded data, review/plan endpoints, carry-over, other pages)
 cd website && pip install -r requirements-dev.txt && pytest
 ```
 

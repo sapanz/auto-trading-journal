@@ -63,6 +63,8 @@ def run_migrations():
                 "charges": "FLOAT DEFAULT 0",
                 "net_pnl": "FLOAT DEFAULT 0",
                 "net_pnl_percent": "FLOAT DEFAULT 0",
+                "trade_type": "VARCHAR",
+                "stop_loss": "FLOAT",
             }
             for name, ddl_type in new_columns.items():
                 if name not in existing_cols:

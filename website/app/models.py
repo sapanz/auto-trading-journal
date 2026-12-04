@@ -5,6 +5,10 @@ from sqlalchemy.orm import relationship
 
 from .database import Base
 
+# What a trade is for, as chosen by the user (never derived). Kept here so the
+# API, the dashboard payload and the tests share one list.
+TRADE_TYPES = ("Swing", "Positional", "F&O", "Investing")
+
 position_tags = Table(
     "position_tags",
     Base.metadata,
@@ -98,6 +102,11 @@ class Position(Base):
 
     notes = Column(Text)
     rating = Column(Integer)
+
+    # Entered by the user, not derived from trades - so matching.recompute_fifo
+    # carries them over when it rebuilds this row (see _carry_user_data).
+    trade_type = Column(String)  # one of TRADE_TYPES, or NULL
+    stop_loss = Column(Float)    # price; meaningful while the position is open
 
     tags = relationship("Tag", secondary=position_tags, backref="positions")
     entry_trades = relationship("Trade", secondary=position_entry_trades)
