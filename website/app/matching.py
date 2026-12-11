@@ -118,6 +118,7 @@ def recompute_fifo(db: Session, tradingsymbol: str, product: str):
         .filter(models.Position.tradingsymbol == tradingsymbol, models.Position.product == product)
         .all()
     )
+    saved = _save_user_data(stale)
     for pos in stale:
         db.delete(pos)
     db.flush()
@@ -206,8 +207,94 @@ def recompute_fifo(db: Session, tradingsymbol: str, product: str):
         new_positions.append(pos)
 
     db.flush()
+    _carry_user_data(new_positions, saved)
     _apply_discipline_tags(db, new_positions)
     return new_positions
+
+
+# ---------------------------------------------------------------------------
+# What the user typed survives a rebuild
+#
+# recompute_fifo throws every position for a symbol/product away and rebuilds
+# it from the raw trades, so anything entered on a Position row (notes, rating,
+# strategy tags, trade type, stop loss) would vanish the next time that symbol
+# trades - e.g. a stop loss set on an open lot disappearing the day you add to
+# it. These helpers snapshot that data first and put it back on the rebuilt row
+# that stands for the same trade.
+#
+# "Same trade" = same direction, entry day and exit day (None while open). Within
+# one symbol/product that identifies a single entry group matched to a single
+# exit group (see group_by_order), so it is stable when quantities change or
+# unrelated trades arrive. When an open position later closes, its data moves
+# to the closed row that grew out of it (same direction and entry day), and if a
+# settlement is undone the reopened position gets its data back. A lot added to a
+# holding on a later day inherits the holding's trade type and stop loss, since
+# the dashboard shows all lots of a stock as one holding with one stop.
+# ---------------------------------------------------------------------------
+
+_USER_FIELDS = ("notes", "rating", "trade_type", "stop_loss")
+
+
+def _carry_key(pos) -> tuple:
+    return (pos.direction, pos.entry_date, pos.exit_date)
+
+
+def _save_user_data(positions: list) -> dict:
+    saved = {}
+    for pos in positions:
+        data = {f: getattr(pos, f) for f in _USER_FIELDS}
+        data["tags"] = [t for t in pos.tags if not t.is_system]  # automatic discipline tags are re-derived
+        if any(v not in (None, "", []) for v in data.values()):
+            saved.setdefault(_carry_key(pos), data)
+    return saved
+
+
+def _put_user_data(pos, data: dict, fields=None):
+    for f in fields or _USER_FIELDS:
+        setattr(pos, f, data[f])
+    if fields is None:
+        for tag in data["tags"]:
+            if tag not in pos.tags:
+                pos.tags.append(tag)
+
+
+def _carry_user_data(new_positions: list, saved: dict):
+    if not saved:
+        return
+    used = set()
+    for pos in new_positions:                      # same trade, same state
+        data = saved.get(_carry_key(pos))
+        if data:
+            _put_user_data(pos, data)
+            used.add(_carry_key(pos))
+    for pos in new_positions:                      # an open position that has since closed
+        if pos.state != "closed" or _carry_key(pos) in saved:
+            continue
+        open_key = (pos.direction, pos.entry_date, None)
+        data = saved.get(open_key)
+        if not data:
+            continue
+        if open_key in used:
+            # The open lot lives on with its notes and stop (partly closed);
+            # the closed slice only inherits what kind of trade it was.
+            _put_user_data(pos, data, fields=("trade_type",))
+        else:
+            _put_user_data(pos, data)
+            used.add(open_key)
+    for pos in new_positions:                      # open positions with no data of their own
+        if pos.state != "open" or _carry_key(pos) in saved:
+            continue
+        reopened = next((k for k in saved if k not in used and k[2] is not None and k[:2] == (pos.direction, pos.entry_date)), None)
+        if reopened:                               # a closed trade that is open again (settlement undone)
+            _put_user_data(pos, saved[reopened])
+            used.add(reopened)
+            continue
+        # a lot added to a holding: same stop and type as the holding's other lots (the latest one that has them)
+        siblings = sorted((k for k in saved if k[2] is None and k[0] == pos.direction), key=lambda k: k[1], reverse=True)
+        for field in ("trade_type", "stop_loss"):
+            donor = next((saved[k] for k in siblings if saved[k][field] is not None), None)
+            if donor:
+                setattr(pos, field, donor[field])
 
 
 def _get_or_create_tag(db: Session, name: str, css_class: str, is_system: bool = False) -> models.Tag:

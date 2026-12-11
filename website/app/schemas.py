@@ -1,7 +1,10 @@
 import datetime as dt
+import math
 from typing import List, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+from .models import TRADE_TYPES
 
 
 class TradeIn(BaseModel):
@@ -52,6 +55,49 @@ class ReviewIn(BaseModel):
     dashboard (the same two fields /positions/{id}/notes edits)."""
     notes: str = Field(default="", max_length=5000)
     rating: Optional[int] = Field(default=None, ge=1, le=5)
+
+
+def _non_finite_to_text(value):
+    """Python's JSON parser accepts NaN/Infinity, but a 422 reply echoes the
+    rejected value back and JSON can't encode it - that would be a 500. Handing
+    the validator a string instead keeps the reply encodable."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return "not a finite number"
+    return value
+
+
+class PlanIn(BaseModel):
+    """Trade type and stop loss from the dashboard. Only the fields actually
+    sent are changed (a null or empty value clears that field), so picking a
+    type never touches the stop and vice versa."""
+    tradeType: Optional[str] = Field(default=None, max_length=20)
+    stopLoss: Optional[float] = Field(default=None, gt=0, lt=1e9, allow_inf_nan=False)
+
+    @field_validator("stopLoss", mode="before")
+    @classmethod
+    def _finite(cls, value):
+        return _non_finite_to_text(value)
+
+    @field_validator("tradeType")
+    @classmethod
+    def _known_type(cls, value):
+        if value in (None, ""):
+            return None
+        if value not in TRADE_TYPES:
+            raise ValueError("Trade type must be one of: " + ", ".join(TRADE_TYPES))
+        return value
+
+
+class SettleIn(BaseModel):
+    """How an expired option/future finished: what each unit was worth at
+    settlement (0 if it expired worthless) and the day it settled."""
+    price: float = Field(ge=0, lt=1e9, allow_inf_nan=False)
+    exitDate: dt.date
+
+    @field_validator("price", mode="before")
+    @classmethod
+    def _finite(cls, value):
+        return _non_finite_to_text(value)
 
 
 def _parse_dt(value: str, fallback_date: Optional[dt.date] = None) -> dt.datetime:

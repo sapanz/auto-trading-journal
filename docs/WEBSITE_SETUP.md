@@ -165,6 +165,44 @@ beside it rather than leading the page:
   Quick Scalp or revenge flag), current clean-trade streak, journal habit
   (trades with a note or rating) and average loss, each compared with the
   previous period and clickable through to the matching trades.
+- **Active trades**: every open holding as one card - quantity, average entry,
+  how long you have held it, and what it ties up. Several buys of the same stock
+  (same symbol, product and direction) are **clubbed into one card** with their
+  total quantity and average price; "Built from N buys" lists the lots. You fill
+  in two things per holding:
+  - a **trade-type badge** (Swing, Positional, F&O or Investing). It is a
+    dropdown drawn as a pill; set it on an active trade or, from a closed
+    trade's Details panel, on a finished one. It shows beside the symbol in the
+    trades table and the trades search matches it.
+  - a **stop loss** price. Once set, the card shows what hitting it would cost
+    (rupees, % below/above entry and, if you have set capital on the Risk
+    Management page, % of capital), flags a stop that risks more than your
+    per-trade risk %, and shows a stop trailed past your entry as profit locked
+    in. The header counts how many active holdings still have no stop and the
+    total you would lose if every stop were hit.
+  A stop and a type belong to the whole holding, and a lot you add later inherits
+  them (change the stop and it moves for every lot). There is no live price feed,
+  so this is about risk at your stop, not unrealised P&L. An open delivery
+  "short" is almost always a sale of shares whose purchase never reached the
+  journal (see the Import page); the card says so.
+- **Expired contracts**: an option or future that expires produces no sell trade -
+  the exchange just settles it - so it would stay "open" for ever and its result
+  would never reach your P&L. The symbol carries the expiry (weekly
+  `SENSEX26O2274500CE` names the day; monthly `NIFTY26OCTFUT` names the month, so it
+  counts as expired once that month has ended), and anything past it moves out of
+  the active list into an **Expired - settle to book the result** block. Enter the
+  price it finished at (0 if worthless, otherwise the exchange's settlement value
+  - your broker's P&L shows it) and the date (the expiry, or any day since your
+  last entry) and press Settle: the journal records a closing trade for the whole
+  holding and the result lands in your history. Notes: a settlement is only
+  offered for contracts that are really past expiry (a missing sell on anything
+  else should be imported on the Import page, or the trade would be counted
+  twice); a worthless expiry is a -100% trade, so it also gets the automatic
+  **Big Loss** tag, which counts against discipline and the clean streak, dated on
+  the settlement day; and a settlement you entered can be taken back with **Undo
+  settlement** in that trade's Details panel (trades closed by a real sell have no
+  such button). The closed-trades table lists each buy lot as its own row; only
+  the active list is clubbed.
 - **Where you stand**: net P&L with the gross → charges → net breakdown, change
   vs the previous period, recovery from your low, and an interactive equity
   curve (click a point to open that day; per-trade on the latest-day range).
@@ -183,10 +221,24 @@ How it works: the server embeds every closed position once as JSON
 (`app/dashboard_data.py`); all statistics are computed in the browser by
 `app/static/dashboard_logic.js` (no round trips when you change a range or toggle
 a chip) and rendered by `app/static/dashboard.js`. Notes and ratings are saved
-through `POST /api/positions/{id}/review` (PIN-protected like every page). To tune
+through `POST /api/positions/{id}/review`, trade type / stop loss through
+`POST /api/positions/{id}/plan` (applied to every lot of an open holding), and
+expiry settlements through `POST /api/positions/{id}/settle` and `.../unsettle`
+(all PIN-protected like every page). To tune
 what counts as a "flag" or the milestone tiers, edit `ATTENTION_TAGS` and
 `milestones()` in `dashboard_logic.js`. The deeper FY-by-FY charts are still on
 `/analytics`.
+
+**What you type survives new trades.** Positions are rebuilt from the raw trades
+whenever another trade in the same symbol and product arrives (or after
+`/api/positions/recompute`). The rebuild carries your notes, rating, strategy tags,
+trade type and stop loss across to the matching position: same direction and entry
+day, and an open position that closes hands them to the closed trade. Adding to a
+holding therefore does not wipe the stop on the lot you already had, and the new
+lot takes the holding's stop and type (notes, rating and tags stay with the lot
+they were written on). Undoing a settlement hands the data back to the reopened
+position. (Before this, notes and ratings on a symbol were lost the next time that
+symbol traded.)
 
 ### Running the tests
 
@@ -194,7 +246,7 @@ what counts as a "flag" or the milestone tiers, edit `ATTENTION_TAGS` and
 # calculation layer (Node 18+, no dependencies)
 node --test website/tests/dashboard_logic.test.mjs
 
-# the FastAPI side (login, embedded data, the review endpoint, other pages)
+# the FastAPI side (login, embedded data, review/plan endpoints, carry-over, other pages)
 cd website && pip install -r requirements-dev.txt && pytest
 ```
 

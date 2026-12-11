@@ -379,3 +379,140 @@ test('headline: leads with progress when there is some, otherwise names the cost
   h = L.headline(S(), S({ net: 200 }), none, { label: 'Short trades', net: 90, count: 3 });
   assert.equal(h.tone, 'neutral');
 });
+
+/* ---------- active trades ---------- */
+
+const act = (o = {}) => ({ id: 1, sym: 'TCS', prod: 'CNC', dir: 'LONG', qty: 10, entry: 100, entryTs: '2026-11-20T10:00:00', date: '2026-11-20', invested: 1000, stop: null, type: '', ...o });
+
+test('stopRisk: a long loses if the stop is below entry; a short if it is above', () => {
+  const long = L.stopRisk(act({ stop: 95 }), 100000);
+  assert.equal(long.status, 'risk'); approx(long.amount, 50); approx(long.distancePct, 5); approx(long.capitalPct, 0.05);
+  const short = L.stopRisk(act({ dir: 'SHORT', stop: 104 }), 100000);
+  assert.equal(short.status, 'risk'); approx(short.amount, 40); approx(short.distancePct, 4);
+});
+
+test('stopRisk: a trailed stop beyond entry locks in profit, one at entry is breakeven', () => {
+  const lockedLong = L.stopRisk(act({ stop: 110, qty: 20 }), 0);
+  assert.equal(lockedLong.status, 'locked'); approx(lockedLong.amount, 200); approx(lockedLong.distancePct, 10);
+  const lockedShort = L.stopRisk(act({ dir: 'SHORT', stop: 90 }), 0);
+  assert.equal(lockedShort.status, 'locked'); approx(lockedShort.amount, 100);
+  assert.equal(L.stopRisk(act({ stop: 100 }), 0).status, 'even');
+});
+
+test('stopRisk: nothing without a stop, and no capital share without capital', () => {
+  assert.equal(L.stopRisk(act({ stop: null }), 100000), null);
+  assert.equal(L.stopRisk(act({ stop: undefined }), 100000), null);
+  assert.equal(L.stopRisk(act({ stop: 90 }), 0).capitalPct, null);
+  assert.equal(L.stopRisk(act({ stop: 90 }), -5).capitalPct, null);
+  assert.equal(L.stopRisk(act({ stop: 90, entry: 0 }), 1000).distancePct, null);     // no divide by zero
+});
+
+test('exceedsRule: only a real risk beyond your per-trade percentage counts', () => {
+  // 100 shares at 100 with 100,000 capital: every rupee between entry and stop is 0.1% of capital.
+  const r = (stop, o = {}) => L.stopRisk(act({ stop, qty: 100, ...o }), 100000);
+  assert.equal(L.exceedsRule(r(95), 1), false);       // 500  -> 0.5%
+  assert.equal(L.exceedsRule(r(90), 1), false);       // 1000 -> exactly 1%: within the rule
+  assert.equal(L.exceedsRule(r(89), 1), true);        // 1100 -> 1.1%
+  assert.equal(L.exceedsRule(r(110), 1), false);      // a locked-in profit is never "risk"
+  assert.equal(L.exceedsRule(r(89), 0), false);       // no rule set
+  assert.equal(L.exceedsRule(L.stopRisk(act({ stop: 50 }), 0), 1), false);   // no capital to measure against
+  assert.equal(L.exceedsRule(null, 1), false);        // no stop
+});
+
+test('summarizeActive: totals, who still lacks a stop, and the combined risk', () => {
+  const list = [
+    act({ id: 1, invested: 1000, stop: 95, qty: 10 }),                                   // risks 50
+    act({ id: 2, invested: 2000, entry: 200, qty: 10, stop: 180 }),                      // risks 200
+    act({ id: 3, invested: 5000 }),                                                      // no stop
+    act({ id: 4, invested: 3000, stop: 120, qty: 30 }),                                  // trailed above entry: not risk
+  ];
+  const S = L.summarizeActive(list, 10000, 1);
+  assert.equal(S.count, 4); assert.equal(S.invested, 11000);
+  assert.equal(S.withStop, 3); assert.equal(S.noStop, 1);
+  approx(S.atRisk, 250); approx(S.atRiskPct, 2.5);
+  assert.equal(S.overRule, 1);                                                           // the 200 one is 2% of capital
+  const bare = L.summarizeActive(list, 0, 1);
+  assert.equal(bare.atRiskPct, null); assert.equal(bare.overRule, 0);
+  assert.deepEqual(L.summarizeActive([], 1000, 1), { count: 0, invested: 0, withStop: 0, noStop: 0, atRisk: 0, atRiskPct: 0, overRule: 0 });
+});
+
+test('heldDaysText: days while recent, then months and years', () => {
+  assert.equal(L.heldDaysText(0), 'Today');
+  assert.equal(L.heldDaysText(-2), 'Today');          // a clock a day behind the server must not say "-2 days"
+  assert.equal(L.heldDaysText(1), '1 day');
+  assert.equal(L.heldDaysText(12), '12 days');
+  assert.equal(L.heldDaysText(59), '59 days');
+  assert.equal(L.heldDaysText(60), '2 months');
+  assert.equal(L.heldDaysText(400), '13 months');
+  assert.equal(L.heldDaysText(730), '2.0 years');
+});
+
+test('activeNote: warns about an open delivery "short" unless it is tagged F&O', () => {
+  assert.match(L.activeNote(act({ dir: 'SHORT', prod: 'CNC' })), /isn.t in the journal/);
+  assert.equal(L.activeNote(act({ dir: 'SHORT', prod: 'CNC', type: 'F&O' })), '');
+  assert.equal(L.activeNote(act({ dir: 'SHORT', prod: 'NRML' })), '');
+  assert.equal(L.activeNote(act({ dir: 'LONG', prod: 'CNC' })), '');
+});
+
+/* ---------- clubbing lots into holdings ---------- */
+
+test('groupHoldings: lots of the same stock become one holding with totals and an average entry', () => {
+  const lots = [
+    act({ id: 7, sym: 'SBIN', qty: 60, entry: 826, invested: 49560, date: '2026-11-25' }),
+    act({ id: 3, sym: 'SBIN', qty: 120, entry: 812, invested: 97440, date: '2026-11-18' }),
+    act({ id: 5, sym: 'TCS', qty: 10, entry: 3000, invested: 30000, date: '2026-11-01' }),
+  ];
+  const [tcs, sbin] = L.groupHoldings(lots);
+  assert.equal(tcs.sym, 'TCS');                                                       // oldest holding first
+  assert.equal(sbin.qty, 180); assert.equal(sbin.invested, 147000);
+  approx(sbin.entry, 147000 / 180);                                                   // a weighted average, not the mean of two prices
+  assert.deepEqual(sbin.ids, [3, 7]);                                                 // lots listed oldest first
+  assert.equal(sbin.firstDate, '2026-11-18'); assert.equal(sbin.lastDate, '2026-11-25');
+  assert.equal(sbin.lots.length, 2);
+});
+
+test('groupHoldings: a different product or direction is a different holding', () => {
+  const g = L.groupHoldings([
+    act({ id: 1, sym: 'ITC', prod: 'CNC' }), act({ id: 2, sym: 'ITC', prod: 'MIS' }), act({ id: 3, sym: 'ITC', prod: 'CNC', dir: 'SHORT' }),
+    act({ id: 4, sym: 'ITC', prod: 'CNC' }),
+  ]);
+  assert.equal(g.length, 3);
+  assert.deepEqual(g.map(x => x.ids), [[1, 4], [2], [3]]);
+});
+
+test('groupHoldings: the stop and type come from the newest lot that has one', () => {
+  const g = L.groupHoldings([
+    act({ id: 1, date: '2026-11-01', stop: 90, type: 'Swing' }),
+    act({ id: 2, date: '2026-11-05', stop: 95, type: '' }),
+    act({ id: 3, date: '2026-11-09', stop: null, type: '' }),
+  ])[0];
+  assert.equal(g.stop, 95);            // lot 3 has none, so the newest that does
+  assert.equal(g.type, 'Swing');       // only lot 1 has a type
+  const none = L.groupHoldings([act({ id: 1 }), act({ id: 2 })])[0];
+  assert.equal(none.stop, null); assert.equal(none.type, '');
+});
+
+test('groupHoldings: stops flow into the risk numbers for the whole holding', () => {
+  const g = L.groupHoldings([act({ id: 1, qty: 10, entry: 100, invested: 1000, stop: 90 }), act({ id: 2, qty: 30, entry: 120, invested: 3600, stop: 90, date: '2026-11-22' })])[0];
+  const r = L.stopRisk(g, 0);
+  assert.equal(r.status, 'risk'); approx(r.amount, 40 * (4600 / 40 - 90));            // 40 units, average entry 115, stop 90 -> 1,000
+  const S = L.summarizeActive([g], 0, 1);
+  assert.equal(S.count, 1); assert.equal(S.invested, 4600); assert.equal(S.withStop, 1);
+});
+
+test('groupHoldings: carries the expiry through and copes with an empty list', () => {
+  const g = L.groupHoldings([act({ id: 1, sym: 'X', expired: true, expiry: '2026-10-22', expiryExact: true })])[0];
+  assert.equal(g.expired, true); assert.equal(g.expiry, '2026-10-22'); assert.equal(g.expiryExact, true);
+  assert.deepEqual(L.groupHoldings([]), []);
+  const plain = L.groupHoldings([act({ id: 1 })])[0];
+  assert.equal(plain.expired, false); assert.equal(plain.expiry, null);
+});
+
+test('settleResult: what closing at a price books, long or short', () => {
+  const long = { dir: 'LONG', qty: 75, invested: 13687.5 };
+  assert.equal(L.settleResult(long, 0), -13687.5);                                    // expired worthless: the whole premium
+  assert.equal(L.settleResult(long, 200), 1312.5);                                    // in the money
+  const short = { dir: 'SHORT', qty: 40, invested: 4000 };
+  assert.equal(L.settleResult(short, 0), 4000);                                       // sold and expired worthless: you keep it
+  assert.equal(L.settleResult(short, 150), -2000);
+});

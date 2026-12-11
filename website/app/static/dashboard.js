@@ -10,6 +10,7 @@
   var L = window.DashLogic;
   var data = JSON.parse(document.getElementById('journal-data').textContent);
   var trades = data.trades;
+  var active = data.active || [];     // open positions; each carries its own stop loss and trade type
   var meta = data.meta || {};
 
   var QUOTES = [
@@ -88,7 +89,8 @@
     status: 'all',      // all | wins | losses | flagged | unreviewed
     day: null,          // an ISO date picked on the chart / calendar (searches ALL trades, not just the range)
     hour: null, weekday: null, prod: null, q: '',
-    sortKey: 'exitTs', sortDir: -1, shown: 25, expanded: null, lesson: null,
+    activeAll: false,   // false: only the first ACTIVE_COLLAPSED active trades are shown
+    sortKey: 'exitTs', sortDir: -1, shown: 25, expanded: null, lesson: null, draft: null,   // draft: unsaved note/rating in the open detail form
     excluded: [], showGross: false, cluster: 'hour',
   };
   // What you had seen at your last visit, captured once at load so re-renders
@@ -184,7 +186,7 @@
   }
 
   function showTrades(patch) {
-    state.shown = 25; state.expanded = null;
+    state.shown = 25; state.expanded = null; state.draft = null;
     Object.keys(patch).forEach(function (k) { state[k] = patch[k]; });
     var v = view();
     renderTrades(v); renderCalendar(v); renderClusters(v);
@@ -519,7 +521,7 @@
       var status = el('span', { class: 'muted small', 'aria-live': 'polite' });
       return el('article', { class: 'setback' }, [
         el('div', { class: 'setback-head' }, [
-          el('b', { text: t.sym }), el('span', { class: 'neg', text: money(t.net) }),
+          el('b', { text: t.sym }), t.type ? typeBadge(t.type) : null, el('span', { class: 'neg', text: money(t.net) }),
           el('span', { class: 'muted small', text: shortDate(t.date) }),
         ]),
         el('p', { class: 'muted small', text: item.hint }),
@@ -550,11 +552,240 @@
       return r.json();
     }).then(function (j) {
       t.note = j.note; t.rating = j.rating;
+      if (state.draft && state.draft.id === t.id) state.draft = null;
       statusEl.textContent = 'Saved.';
       var v = view(); renderControls(v); renderMilestones(v); renderTrades(v);
       toast('Saved \u2014 ' + t.sym + (j.note ? ' reviewed.' : '.'));
       if (state.lesson === t.id) { state.lesson = null; renderSetbacks(v); }
     }).catch(function (e) { statusEl.textContent = e.message; toast(e.message, true); });
+  }
+
+  /* ---------- trade type badge + stop loss (saved without leaving the page) ---------- */
+
+  var TYPE_CLASS = { 'Swing': 'swing', 'Positional': 'positional', 'F&O': 'fno', 'Investing': 'investing' };
+
+  function typeBadge(name) {
+    return el('span', { class: 'type-badge type-' + (TYPE_CLASS[name] || 'other'), text: name });
+  }
+
+  /** Save a trade's type and/or stop loss. `patch` holds only what changed. */
+  function savePlan(rec, patch, control) {      // rec: a holding (clubbed lots) or a closed trade
+    if (control) control.disabled = true;
+    fetch('/api/positions/' + (rec.ids ? rec.ids[0] : rec.id) + '/plan', {     // on an open position the server applies it to every lot of the holding
+      method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify(patch),
+    }).then(function (r) {
+      if (r.redirected) throw new Error('Your session expired — reload the page and sign in again.');
+      var isJson = (r.headers.get('content-type') || '').includes('json');
+      return (isJson ? r.json() : Promise.resolve({})).then(function (j) {
+        if (!r.ok) throw new Error(typeof j.detail === 'string' ? j.detail : 'Could not save (' + r.status + ').');
+        return j;
+      });
+    }).then(function (j) {
+      (rec.lots || [rec]).forEach(function (t) {
+        t.type = j.tradeType || '';
+        if (Object.prototype.hasOwnProperty.call(t, 'stop')) t.stop = j.stopLoss;
+      });
+      var v = view(); renderActive(v); renderTrades(v);
+      if (state.lesson === null) renderSetbacks(v);          // a lesson being typed would be wiped by a redraw
+      if ('stopLoss' in patch) toast(patch.stopLoss === null ? 'Stop loss cleared — ' + rec.sym + '.' : 'Stop loss saved — ' + rec.sym + ' at ' + money(patch.stopLoss, { decimals: 2 }) + '.');
+      else toast(j.tradeType ? rec.sym + ' marked as ' + j.tradeType + '.' : 'Trade type cleared — ' + rec.sym + '.');     // from the reply: for a holding, `rec` is a summary that is rebuilt, not updated
+    }).catch(function (e) {
+      toast(e.message, true);
+      var v = view(); renderActive(v); renderTrades(v);      // rebuild the control so it shows what is really saved
+    });
+  }
+
+  /** A pill-shaped dropdown: "+ Add type" until you pick one, then the coloured badge. */
+  function typePicker(rec) {
+    var sel = el('select', { class: 'type-pick ' + (rec.type ? 'type-' + (TYPE_CLASS[rec.type] || 'other') : 'type-none'), 'aria-label': 'Trade type for ' + rec.sym },
+      [el('option', { value: '', text: rec.type ? 'No type' : '+ Add type' })].concat((meta.tradeTypes || []).map(function (t) { return el('option', { value: t, text: t }); })));
+    sel.value = rec.type || '';
+    sel.addEventListener('change', function () { savePlan(rec, { tradeType: sel.value || null }, sel); });
+    return sel;
+  }
+
+  function stopInput(a) {
+    var inp = el('input', { type: 'number', class: 'stop-input', inputmode: 'decimal', step: 'any', min: '0', placeholder: 'Set stop price', 'aria-label': 'Stop loss price for ' + a.sym });
+    if (a.stop !== null) inp.value = String(a.stop);
+    inp.addEventListener('change', function () {
+      var raw = inp.value.trim(), next = raw === '' ? null : Number(raw);
+      if (next !== null && !(isFinite(next) && next > 0)) {
+        toast('Enter a stop price above zero (or leave it empty to clear it).', true);
+        inp.value = a.stop === null ? '' : String(a.stop);
+        return;
+      }
+      if (next !== null) next = Math.round(next * 100) / 100;
+      if (next === a.stop) return;
+      savePlan(a, { stopLoss: next }, inp);
+    });
+    inp.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); inp.blur(); } });
+    return inp;
+  }
+
+  /* ---------- active trades ---------- */
+
+  function riskLines(a, risk) {
+    if (!risk) return [el('p', { class: 'risk-line need', text: 'No stop loss yet.' })];
+    var below = a.dir === 'SHORT' ? 'above' : 'below', above = a.dir === 'SHORT' ? 'below' : 'above';
+    var share = risk.capitalPct !== null ? ' · ' + risk.capitalPct.toFixed(2) + '% of your capital' : '';
+    var over = L.exceedsRule(risk, meta.riskPercent);
+    if (risk.status === 'risk') {
+      return [
+        el('p', { class: 'risk-line' + (over ? ' over' : '') }, [el('span', {}, [el('b', { text: money(risk.amount) + ' at risk' }), ' if the stop is hit']),
+          over ? el('span', { class: 'rule-flag', text: 'over your ' + meta.riskPercent + '% rule' }) : null]),
+        el('p', { class: 'muted small', text: 'Stop is ' + risk.distancePct.toFixed(1) + '% ' + below + ' your entry' + share }),
+      ];
+    }
+    if (risk.status === 'locked') {
+      return [
+        el('p', { class: 'risk-line good' }, [el('span', {}, [el('b', { text: money(risk.amount) + ' locked in' }), ' if the stop is hit'])]),
+        el('p', { class: 'muted small', text: 'Stop is ' + risk.distancePct.toFixed(1) + '% ' + above + ' your entry, before charges' }),
+      ];
+    }
+    return [el('p', { class: 'risk-line', text: 'Stop is at your entry price — breakeven before charges.' })];
+  }
+
+  function dayCount(n) { return n <= 0 ? 'today' : n === 1 ? '1 day ago' : n + ' days ago'; }
+
+  /** "2 buys" with the quantity, price and day of each, for a holding built up over several days. */
+  function lotsList(g) {
+    if (g.lots.length < 2) return null;
+    return el('details', { class: 'lots' }, [
+      el('summary', { text: 'Built from ' + g.lots.length + (g.dir === 'SHORT' ? ' sells' : ' buys') }),
+      el('ul', {}, g.lots.map(function (l) { return el('li', { text: l.qty + ' at ' + money(l.entry, { decimals: 2 }) + ' · ' + shortDate(l.date) }); })),
+    ]);
+  }
+
+  function holdingFacts(g) {
+    return el('p', { class: 'ac-facts', text: 'Qty ' + g.qty + (g.lots.length > 1 ? ' at avg ' : ' at ') + money(g.entry, { decimals: 2 }) + ' · ' + money(g.invested) + ' invested' });
+  }
+
+  function activeCard(g, v) {
+    var risk = L.stopRisk(g, meta.capital), note = L.activeNote(g);
+    var days = Math.max(0, L.daysBetween(g.firstDate, v.today));
+    return el('article', { class: 'active-card' + (risk ? '' : ' needs-stop'), 'data-sym': g.sym }, [
+      el('div', { class: 'ac-head' }, [
+        el('b', { class: 'ac-sym', text: g.sym }),
+        el('span', { class: 'muted small', text: (g.dir === 'SHORT' ? 'Short' : 'Long') + ' · ' + g.prod }),
+        typePicker(g),
+      ]),
+      holdingFacts(g),
+      el('p', { class: 'muted small ac-since', text: 'Since ' + shortDate(g.firstDate) + ' · ' + L.heldDaysText(days).toLowerCase() }),
+      lotsList(g),
+      el('label', { class: 'stop-row' }, [el('span', { class: 'muted small', text: 'Stop loss' }), stopInput(g)]),
+    ].concat(riskLines(g, risk)).concat(note ? [el('p', { class: 'ac-note' }, [note + ' ', el('a', { href: '/import', text: 'Import a day' })])] : []));
+  }
+
+  /* ---------- expired contracts: book what they finished at ---------- */
+
+  // The exchange settles an expired option or future without a trade, so the
+  // journal never sees a sell. This adds the closing leg by hand (see /settle).
+  function flashAndReload(message) {
+    try { window.sessionStorage.setItem('journal.flash', message); } catch (e) { /* the page still reloads */ }
+    window.location.reload();
+  }
+
+  function postAction(url, body) {
+    return fetch(url, {
+      method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: body ? JSON.stringify(body) : undefined,
+    }).then(function (r) {
+      if (r.redirected) throw new Error('Your session expired — reload the page and sign in again.');
+      var isJson = (r.headers.get('content-type') || '').includes('json');
+      return (isJson ? r.json() : Promise.resolve({})).then(function (j) {
+        if (!r.ok) throw new Error(typeof j.detail === 'string' ? j.detail : 'Could not save (' + r.status + ').');
+        return j;
+      });
+    });
+  }
+
+  function monthYear(iso) {
+    var d = new Date(iso + 'T00:00:00Z');
+    return ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getUTCMonth()] + ' ' + d.getUTCFullYear();
+  }
+
+  function expiredCard(g, v) {
+    var price = el('input', { type: 'number', class: 'settle-price', inputmode: 'decimal', step: 'any', min: '0', value: '0', 'aria-label': 'Settlement price per unit for ' + g.sym });
+    var date = el('input', { type: 'date', class: 'settle-date', min: g.lastDate, max: g.expiry, value: g.expiry, 'aria-label': 'Settlement date for ' + g.sym });
+    var result = el('p', { class: 'settle-result' });
+    var btn = el('button', { type: 'button', class: 'btn', text: 'Settle' });
+    function paint() {
+      var p = Number(price.value);
+      var ok = price.value.trim() !== '' && isFinite(p) && p >= 0 && date.value;
+      btn.disabled = !ok;
+      if (!ok) { result.className = 'settle-result muted small'; result.textContent = 'Enter the settlement price per unit — 0 if it expired worthless.'; return; }
+      var r = L.settleResult(g, p);
+      result.className = 'settle-result ' + tone(r);
+      result.textContent = 'Books ' + money(r, { plus: true }) + ' before charges.';
+    }
+    price.addEventListener('input', paint); date.addEventListener('input', paint);
+    btn.addEventListener('click', function () {
+      btn.disabled = true; price.disabled = true; date.disabled = true;
+      postAction('/api/positions/' + g.ids[0] + '/settle', { price: Number(price.value), exitDate: date.value })
+        .then(function () { flashAndReload(g.sym + ' settled at ' + money(Number(price.value), { decimals: 2 }) + '.'); })
+        .catch(function (e) { toast(e.message, true); price.disabled = false; date.disabled = false; paint(); });
+    });
+    paint();
+    var gone = g.expiryExact ? 'Expired ' + shortDate(g.expiry) + ' · ' + dayCount(L.daysBetween(g.expiry, v.today)) : 'Expired — the ' + monthYear(g.expiry) + ' contract';
+    return el('article', { class: 'active-card expired-card', 'data-sym': g.sym }, [
+      el('div', { class: 'ac-head' }, [
+        el('b', { class: 'ac-sym', text: g.sym }),
+        el('span', { class: 'muted small', text: (g.dir === 'SHORT' ? 'Short' : 'Long') + ' · ' + g.prod }),
+      ]),
+      holdingFacts(g),
+      el('p', { class: 'muted small ac-since', text: gone }),
+      lotsList(g),
+      el('div', { class: 'settle-row' }, [
+        el('label', {}, [el('span', { class: 'muted small', text: 'Settled at ₹ (per unit)' }), price]),
+        el('label', {}, [el('span', { class: 'muted small', text: 'On' }), date]),
+      ]),
+      result,
+      el('div', { class: 'row' }, [btn]),
+    ]);
+  }
+
+  function expiredSection(dead, v) {
+    if (!dead.length) return null;
+    return el('div', { class: 'expired-box' }, [
+      el('h3', { text: 'Expired — settle to book the result' }),
+      el('p', { class: 'muted small', text: 'Options and futures that expire leave no sell trade behind, so they stay “open” and their profit or loss is missing from your P&L. Enter what each finished at — 0 if it expired worthless, otherwise the exchange’s settlement value (your broker’s P&L shows it). You can undo a settlement from the trade’s details.' }),
+      el('div', { class: 'active-grid' }, dead.map(function (g) { return expiredCard(g, v); })),
+    ]);
+  }
+
+  /* ---------- active trades ---------- */
+
+  var ACTIVE_COLLAPSED = 9;   // three rows of cards: enough, without pushing the P&L chart off the screen
+
+  function renderActive(v) {
+    var summary = $('active-summary');
+    var groups = L.groupHoldings(active);
+    var live = groups.filter(function (g) { return !g.expired; }), dead = groups.filter(function (g) { return g.expired; });
+    if (!groups.length) {
+      summary.textContent = '';
+      fill($('active-body'), [el('p', { class: 'empty-note', text: 'No active trades right now. Anything you buy (or sell short) and haven’t closed yet shows up here after the next sync.' })]);
+      return;
+    }
+    var bits = [];
+    if (live.length) {
+      var A = L.summarizeActive(live, meta.capital, meta.riskPercent);
+      bits.push(el('span', { text: plural(A.count, 'active trade') + ' · ' + money(A.invested) + ' invested' }));
+      bits.push(A.noStop ? el('span', { class: 'sum-flag need', text: A.noStop + ' without a stop loss' }) : el('span', { class: 'sum-flag ok', text: 'All have a stop loss' }));
+      if (A.withStop) bits.push(el('span', { text: 'If every stop is hit: ' + money(A.atRisk) + (A.atRiskPct !== null ? ' (' + A.atRiskPct.toFixed(1) + '% of capital)' : '') }));
+      if (A.overRule) bits.push(el('span', { class: 'sum-flag need', text: plural(A.overRule, 'trade') + ' over your ' + meta.riskPercent + '% rule' }));
+    }
+    if (dead.length) bits.push(el('span', { class: 'sum-flag need', text: plural(dead.length, 'expired contract') + ' to settle' }));
+    fill(summary, bits);
+
+    var shown = state.activeAll ? live : live.slice(0, ACTIVE_COLLAPSED);
+    fill($('active-body'), [
+      live.length ? el('div', { class: 'active-grid' }, shown.map(function (g) { return activeCard(g, v); })) : el('p', { class: 'empty-note', text: 'Nothing live right now.' }),
+      live.length > ACTIVE_COLLAPSED ? el('button', { type: 'button', class: 'btn ghost', 'aria-expanded': state.activeAll ? 'true' : 'false',
+        text: state.activeAll ? 'Show fewer' : 'Show all ' + live.length,
+        onclick: function () { state.activeAll = !state.activeAll; renderActive(view()); } }) : null,
+      expiredSection(dead, v),
+    ]);
   }
 
   /* ---------- the trades table ---------- */
@@ -575,7 +806,7 @@
       if (state.hour !== null && t.entryTs.slice(11, 13) !== state.hour) return false;
       if (state.weekday !== null && String(L.weekdayIndex(t.date)) !== state.weekday) return false;
       if (state.prod !== null && t.prod !== state.prod) return false;
-      if (q && (t.sym + ' ' + t.tags.join(' ') + ' ' + t.note).toLowerCase().indexOf(q) === -1) return false;
+      if (q && (t.sym + ' ' + t.tags.join(' ') + ' ' + t.note + ' ' + t.type).toLowerCase().indexOf(q) === -1) return false;
       return true;
     });
     var k = state.sortKey, d = state.sortDir;
@@ -600,11 +831,23 @@
     var sel = el('select', { 'aria-label': 'Self-rating' }, [el('option', { value: '', text: 'No rating' })].concat([1, 2, 3, 4, 5].map(function (i) {
       return el('option', { value: String(i), text: i + (i === 1 ? ' — poor' : i === 5 ? ' — followed the plan' : '') });
     })));
-    sel.value = t.rating ? String(t.rating) : '';
+    var draft = state.draft && state.draft.id === t.id ? state.draft : null;     // survives a redraw (e.g. after picking the trade type)
+    sel.value = draft ? draft.rating : (t.rating ? String(t.rating) : '');
     var area = el('textarea', { rows: 3, 'aria-label': 'Journal note', placeholder: 'What was the plan? Did you follow it? What would you do differently?' });
-    area.value = t.note || '';
+    area.value = draft ? draft.note : (t.note || '');
+    function keep() { state.draft = { id: t.id, note: area.value, rating: sel.value }; }
+    area.addEventListener('input', keep); sel.addEventListener('change', keep);
     var status = el('span', { class: 'muted small', 'aria-live': 'polite' });
+    var undo = !t.manual ? null : el('div', { class: 'manual-note' }, [
+      el('span', { class: 'muted small', text: 'You booked this exit by hand, as an expiry settlement.' }),
+      el('button', { type: 'button', class: 'link-btn', text: 'Undo settlement', onclick: function () {
+        postAction('/api/positions/' + t.id + '/unsettle').then(function () { flashAndReload(t.sym + ' is open again — settle it with the right price.'); })
+          .catch(function (e) { toast(e.message, true); });
+      } }),
+    ]);
     return el('div', { class: 'review' }, [
+      undo,
+      el('label', { class: 'muted small', text: 'Trade type' }), typePicker(t),
       el('label', { class: 'muted small', text: 'Self-rating' }), sel,
       el('label', { class: 'muted small', text: 'Note' }), area,
       el('div', { class: 'row' }, [
@@ -618,7 +861,7 @@
     var open = state.expanded === t.id;
     var main = el('tr', { class: 'trow ' + (t.net > 0 ? 'won' : t.net < 0 ? 'lost' : '') + (open ? ' open' : ''), 'data-id': t.id }, [
       el('td', {}, [el('span', { text: shortDate(t.date) }), el('span', { class: 'muted small', text: ' ' + t.exitTs.slice(11, 16) })]),
-      el('td', {}, [el('b', { text: t.sym })]),
+      el('td', {}, [el('b', { text: t.sym }), t.type ? typeBadge(t.type) : null]),
       el('td', {}, [t.prod + ' · ' + (t.dir === 'SHORT' ? 'short' : 'long')]),
       el('td', { text: String(t.qty) }),
       el('td', { text: t.entry.toFixed(2) + ' → ' + t.exit.toFixed(2) }),
@@ -627,7 +870,7 @@
       el('td', { class: tone(t.roi), text: t.roi.toFixed(2).replace('-', '−') + '%' }),
       el('td', {}, t.tags.map(tagChip).concat(L.isReviewed(t) ? [el('span', { class: 'reviewed', title: 'Reviewed', text: '✎' })] : [])),
       el('td', {}, [el('button', { type: 'button', class: 'link-btn', 'aria-expanded': open ? 'true' : 'false', text: open ? 'Close' : 'Details',
-        onclick: function (e) { e.stopPropagation(); state.expanded = open ? null : t.id; renderTrades(view()); } })]),
+        onclick: function (e) { e.stopPropagation(); state.draft = null; state.expanded = open ? null : t.id; renderTrades(view()); } })]),
     ]);
     if (!open) return [main];
     var det = el('tr', { class: 'detail-row' }, [el('td', { colspan: COLUMNS.length + 1 }, [
@@ -646,7 +889,7 @@
   function renderTrades(v) {
     var list = filteredTrades(v);
     var shown = list.slice(0, state.shown);
-    var searchBox = el('input', { type: 'search', class: 'search', placeholder: 'Search symbol, flag or note', 'aria-label': 'Search trades', value: state.q });
+    var searchBox = el('input', { type: 'search', class: 'search', placeholder: 'Search symbol, type, flag or note', 'aria-label': 'Search trades', value: state.q });
     searchBox.addEventListener('input', function () {
       state.q = searchBox.value; state.shown = 25;
       var pos = searchBox.selectionStart; renderTrades(view());
@@ -692,7 +935,7 @@
 
   function renderAll() {
     var v = view();
-    renderHead(v); renderVisit(v); renderControls(v); renderStanding(v); renderMilestones(v);
+    renderHead(v); renderVisit(v); renderControls(v); renderActive(v); renderStanding(v); renderMilestones(v);
     renderCalendar(v); renderClusters(v); renderSetbacks(v); renderTrades(v);
   }
 
@@ -701,6 +944,13 @@
   $('quote').addEventListener('click', function () { quoteIndex++; renderQuote(); });
   $('show-gross').addEventListener('change', function (e) { state.showGross = e.target.checked; renderStanding(view()); });
   renderAll();
+
+  // A settle / undo reloads the page (every position for that symbol is rebuilt, so the ids on this page are
+  // stale); the confirmation is passed across the reload.
+  try {
+    var flash = window.sessionStorage.getItem('journal.flash');
+    if (flash) { window.sessionStorage.removeItem('journal.flash'); toast(flash); }
+  } catch (e) { /* storage blocked: nothing to show */ }
 
   // Remember where you got to, so next time the page can say what's new since.
   if (trades.length) store.set('lastExit', L.sortedAsc(trades).slice(-1)[0].exitTs);
