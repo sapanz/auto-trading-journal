@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block title %}Sync · Trading Journal{% endblock %}
+{% block content %}
+<section class="panel" id="sync-root" data-configured="{{ 'true' if configured else 'false' }}" data-actions-url="{{ actions_url }}">
+  <h1>Sync trades</h1>
+  <p>
+    Pull today&rsquo;s trades from Zerodha into the journal right now. Best used after the market closes (3:30 pm IST).
+    It only fetches the <em>current</em> trading day &mdash; for a day that was missed, use
+    <a href="/import">Import</a> with the Tradebook CSV instead.
+  </p>
+
+  <div class="sync-actions">
+    {% if configured %}
+    <button type="button" id="sync-btn" class="sync-btn">Sync now</button>
+    {% else %}
+    <a class="sync-btn sync-link" href="{{ actions_url }}" target="_blank" rel="noopener">Run it on GitHub</a>
+    {% endif %}
+    <span id="sync-msg" class="sync-msg" role="status" aria-live="polite"></span>
+  </div>
+  {% if configured %}
+  <p class="muted-note">Or <a href="{{ actions_url }}" target="_blank" rel="noopener">run it from GitHub</a>.</p>
+  {% endif %}
+</section>
+
+{% if not configured %}
+<section class="panel">
+  <h2>Turn on the Sync now button</h2>
+  <p>
+    The button asks GitHub to start the sync for you. Your Zerodha login stays in GitHub&rsquo;s secrets; the website only
+    needs a token that can start that one workflow. Until it&rsquo;s set up, the button above opens GitHub&rsquo;s own
+    <strong>Run workflow</strong> page.
+  </p>
+  <ol class="import-steps">
+    <li>On GitHub: <strong>Settings &rarr; Developer settings &rarr; Personal access tokens &rarr; Fine-grained tokens &rarr; Generate new token</strong>.
+      Repository access: <strong>Only select repositories</strong> &rarr; this one. Permissions &rarr; Repository &rarr;
+      <strong>Actions: Read and write</strong>. Copy the token.</li>
+    <li>In Vercel (project &rarr; <strong>Settings &rarr; Environment Variables</strong>) add <code>GITHUB_DISPATCH_TOKEN</code> with that token.</li>
+    <li>For the automatic weekday trigger, also add <code>CRON_SECRET</code> with any long random string.</li>
+    <li>Redeploy. This page will then show the Sync now button and the latest runs.</li>
+  </ol>
+  <p class="muted-note">Full steps are in <code>docs/WEBSITE_SETUP.md</code>, section 3e.</p>
+</section>
+{% else %}
+<section class="panel">
+  <h2>Recent runs</h2>
+  <div id="sync-runs" class="sync-runs"><p class="muted-note">Loading&hellip;</p></div>
+  <p class="muted-note">
+    Runs started by the schedule are labelled &ldquo;Scheduled&rdquo;; ones started from this page, the automatic trigger
+    or GitHub are &ldquo;Manual&rdquo;. The result is read from the newest finished run only. A run that fetched 0 trades
+    is normal before you have traded that day.
+  </p>
+</section>
+{% endif %}
+
+<script src="/static/sync.js?v={{ asset_v }}"></script>
+{% endblock %}
